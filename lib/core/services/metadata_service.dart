@@ -10,6 +10,30 @@ typedef ExiftoolProcessRunner =
     Future<ProcessResult> Function(String executable, List<String> arguments);
 
 class MetadataService {
+  static final Map<String, int> _activeWrites = {};
+
+  /// true, пока [writeMetadataDetailed] для этого пути не завершился.
+  static bool isWriting(String filePath) =>
+      _activeWrites.containsKey(_operationPath(filePath));
+
+  /// Нормализованные пути, для которых запись ExifTool ещё не закончилась.
+  static List<String> activeWritePaths() => _activeWrites.keys.toList();
+
+  static void _beginWrite(String filePath) {
+    final key = _operationPath(filePath);
+    _activeWrites[key] = (_activeWrites[key] ?? 0) + 1;
+  }
+
+  static void _endWrite(String filePath) {
+    final key = _operationPath(filePath);
+    final next = (_activeWrites[key] ?? 0) - 1;
+    if (next <= 0) {
+      _activeWrites.remove(key);
+    } else {
+      _activeWrites[key] = next;
+    }
+  }
+
   /// Writes IPTC/XMP metadata to a file using exiftool.
   /// This assumes exiftool is available in the system PATH.
   ///
@@ -48,6 +72,33 @@ class MetadataService {
   /// DateTimeOriginal is not rewritten, so a calendar edit does not wipe
   /// the capture time.
   static Future<FileMetadataWriteResult> writeMetadataDetailed({
+    required String filePath,
+    required String title,
+    required String keywords,
+    String? description,
+    String? city,
+    String? country,
+    DateTime? shootDate,
+    ExiftoolProcessRunner? runProcess,
+  }) async {
+    _beginWrite(filePath);
+    try {
+      return await _writeMetadataDetailed(
+        filePath: filePath,
+        title: title,
+        keywords: keywords,
+        description: description,
+        city: city,
+        country: country,
+        shootDate: shootDate,
+        runProcess: runProcess,
+      );
+    } finally {
+      _endWrite(filePath);
+    }
+  }
+
+  static Future<FileMetadataWriteResult> _writeMetadataDetailed({
     required String filePath,
     required String title,
     required String keywords,
@@ -245,6 +296,12 @@ class MetadataService {
     }
     env['PATH'] = parts.join(':');
     return env;
+  }
+
+  static String _operationPath(String path) {
+    if (path.isEmpty) return '';
+    if (RegExp(r'^/+$').hasMatch(path)) return '/';
+    return path.replaceAll(RegExp(r'/+$'), '');
   }
 
   static Future<ProcessResult> _run(

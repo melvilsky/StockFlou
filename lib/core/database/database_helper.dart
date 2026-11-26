@@ -10,7 +10,7 @@ class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._init();
   static const _databaseFileName = 'stock_flow_state.db';
   static const _legacyDatabaseFileName = 'stockflou_state.db';
-  static const databaseVersion = 7;
+  static const databaseVersion = 8;
 
   DatabaseHelper._init([this._directoryPath]);
 
@@ -42,8 +42,8 @@ class DatabaseHelper {
     sqfliteFfiInit();
     var databaseFactory = databaseFactoryFfi;
 
-    final appDocDir = _directoryPath ??
-        (await getApplicationSupportDirectory()).path;
+    final appDocDir =
+        _directoryPath ?? (await getApplicationSupportDirectory()).path;
     await _migrateLegacyDatabaseFile(appDocDir);
     final dbPath = join(appDocDir, filePath);
     await _backupBeforeUpgrade(dbPath, databaseVersion);
@@ -163,6 +163,9 @@ class DatabaseHelper {
     if (version >= 7) {
       await _createOrganizationTables(db);
     }
+    if (version >= 8) {
+      await _createFileOperationsJournal(db);
+    }
   }
 
   Future _upgradeDB(Database db, int oldVersion, int newVersion) async {
@@ -215,6 +218,9 @@ class DatabaseHelper {
     if (oldVersion < 7) {
       await _createOrganizationTables(db);
     }
+    if (oldVersion < 8) {
+      await _createFileOperationsJournal(db);
+    }
   }
 
   Future _createOrganizationTables(Database db) async {
@@ -262,6 +268,20 @@ class DatabaseHelper {
     CREATE TABLE IF NOT EXISTS selection_items (
   app_file_id TEXT PRIMARY KEY,
   position INTEGER NOT NULL
+)
+''');
+  }
+
+  Future<void> _createFileOperationsJournal(Database db) async {
+    await db.execute('''
+    CREATE TABLE IF NOT EXISTS file_operations_journal (
+  id TEXT PRIMARY KEY,
+  operation_type TEXT NOT NULL,
+  source_path TEXT NOT NULL,
+  target_path TEXT NOT NULL,
+  app_file_id TEXT NOT NULL,
+  state TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
 )
 ''');
   }
