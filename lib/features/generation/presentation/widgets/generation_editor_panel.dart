@@ -178,8 +178,8 @@ class GenerationEditorPanel extends ConsumerStatefulWidget {
 
   final bool collapsed;
   final ValueChanged<bool> onCollapsedChanged;
-  final double height;
-  final ValueChanged<double> onHeightChanged;
+  final double width;
+  final ValueChanged<double> onWidthChanged;
 
   const GenerationEditorPanel({
     super.key,
@@ -210,8 +210,8 @@ class GenerationEditorPanel extends ConsumerStatefulWidget {
     required this.onSaveAllMetadata,
     required this.collapsed,
     required this.onCollapsedChanged,
-    required this.height,
-    required this.onHeightChanged,
+    required this.width,
+    required this.onWidthChanged,
   });
 
   @override
@@ -242,7 +242,6 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
   bool? _editorialMode;
   bool? _aiMode;
   DateTime? _editorialDate;
-  int _compactTab = 0;
 
   bool get _isSingle => widget.selectedPaths.length == 1;
 
@@ -377,29 +376,35 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
     final palette = AppPalette.of(context);
     final count = widget.selectedPaths.length;
     if (count > 1) _syncCommonValues(widget.batchInfo);
-
-    if (count == 0) {
-      return _buildCollapsedRow(palette);
-    }
+    if (count == 0) return const SizedBox.shrink();
 
     return Container(
       decoration: BoxDecoration(
         color: palette.surface,
-        border: Border(top: BorderSide(color: palette.border)),
+        border: Border(left: BorderSide(color: palette.border)),
       ),
-      child: Column(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _buildGrabber(palette),
           Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final textScale = MediaQuery.textScalerOf(context).scale(1);
-                final useTabs =
-                    constraints.maxWidth <
-                    AppSizes.compactMinWidth * textScale;
-                if (useTabs) return _buildTabsLayout(palette, constraints);
-                return _buildColumnsLayout(palette);
-              },
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(
+                AppSpacing.sm,
+                AppSpacing.sm,
+                AppSizes.pagePadding,
+                AppSpacing.lg,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _textColumn(palette),
+                  _divider(palette),
+                  _keywordsColumn(palette),
+                  _divider(palette),
+                  _actionsColumn(palette),
+                ],
+              ),
             ),
           ),
         ],
@@ -407,55 +412,22 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
     );
   }
 
-  Widget _buildCollapsedRow(AppPalette palette) {
-    return Container(
-      height: AppSizes.editorCollapsedHeight,
-      padding: const EdgeInsets.symmetric(horizontal: AppSizes.pagePadding),
-      decoration: BoxDecoration(
-        color: palette.surface,
-        border: Border(top: BorderSide(color: palette.border)),
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.edit_note_outlined, size: 18, color: palette.textMuted),
-          const SizedBox(width: AppSpacing.sm),
-          Text(
-            'Выберите файлы для редактирования',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: palette.text,
-            ),
-          ),
-          const SizedBox(width: AppSpacing.md),
-          Expanded(
-            child: Text(
-              'Массовые действия станут доступны после выделения',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: palette.textMuted),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
+  /// Левый край панели: перетаскивание меняет её ширину.
   Widget _buildGrabber(AppPalette palette) {
     return MouseRegion(
-      cursor: SystemMouseCursors.resizeUpDown,
+      cursor: SystemMouseCursors.resizeLeftRight,
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onVerticalDragUpdate: (details) {
-          widget.onHeightChanged(widget.height - details.delta.dy);
+        onHorizontalDragUpdate: (details) {
+          widget.onWidthChanged(widget.width - details.delta.dx);
         },
         child: Container(
-          height: 8,
+          width: 8,
           color: Colors.transparent,
           alignment: Alignment.center,
           child: Container(
-            width: 42,
-            height: 3,
+            width: 3,
+            height: 42,
             decoration: BoxDecoration(
               color: palette.controlBorder,
               borderRadius: BorderRadius.circular(2),
@@ -466,107 +438,12 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
     );
   }
 
-  Widget _buildColumnsLayout(AppPalette palette) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Expanded(flex: 41, child: _columnScroll(_textColumn(palette))),
-        _divider(palette),
-        Expanded(flex: 27, child: _columnScroll(_keywordsColumn(palette))),
-        _divider(palette),
-        Expanded(flex: 32, child: _columnScroll(_actionsColumn(palette))),
-      ],
-    );
-  }
-
   Widget _divider(AppPalette palette) {
-    return Container(width: AppStroke.normal, color: palette.border);
-  }
-
-  Widget _columnScroll(Widget child) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(
-        AppSizes.pagePadding,
-        AppSpacing.sm,
-        AppSizes.pagePadding,
-        AppSpacing.md,
-      ),
-      child: child,
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.lg),
+      child: Container(height: AppStroke.normal, color: palette.border),
     );
   }
-
-  Widget _buildTabsLayout(AppPalette palette, BoxConstraints constraints) {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(
-            AppSizes.pagePadding,
-            AppSpacing.xs,
-            AppSizes.pagePadding,
-            AppSpacing.xs,
-          ),
-          child: Row(
-            children: [
-              _compactTabButton(palette, 0, 'Текст'),
-              const SizedBox(width: AppSpacing.sm),
-              _compactTabButton(palette, 1, 'Ключи'),
-              const SizedBox(width: AppSpacing.sm),
-              _compactTabButton(palette, 2, 'Действия'),
-              const Spacer(),
-              Text(
-                '${widget.selectedPaths.length} выбрано',
-                style: TextStyle(fontSize: 12, color: palette.textMuted),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(
-              AppSizes.pagePadding,
-              AppSpacing.sm,
-              AppSizes.pagePadding,
-              AppSpacing.md,
-            ),
-            child: switch (_compactTab) {
-              1 => _keywordsColumn(palette),
-              2 => _actionsColumn(palette),
-              _ => _textColumn(palette),
-            },
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _compactTabButton(AppPalette palette, int index, String label) {
-    final isActive = _compactTab == index;
-    return SingleClickArea(
-      onTap: () => setState(() => _compactTab = index),
-      child: Container(
-        height: 30,
-        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-        alignment: Alignment.center,
-        decoration: BoxDecoration(
-          color: isActive ? palette.surfaceRaised : Colors.transparent,
-          borderRadius: BorderRadius.circular(AppRadius.chip),
-          border: Border.all(
-            color: isActive ? palette.controlBorder : palette.border,
-          ),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
-            color: isActive ? palette.text : palette.textMuted,
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ─── Левая колонка: текст ──────────────────────────────────────────────────
 
   Widget _textColumn(AppPalette palette) {
     final count = widget.selectedPaths.length;
@@ -588,14 +465,23 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
                 ),
               ),
             ),
-            if (widget.hiddenSelectedCount > 0)
-              Padding(
-                padding: const EdgeInsets.only(right: AppSpacing.sm),
-                child: Text(
-                  'скрыто: ${widget.hiddenSelectedCount}',
-                  style: TextStyle(fontSize: 11, color: palette.textMuted),
-                ),
+            IconButton(
+              tooltip: 'Свернуть редактор',
+              onPressed: () => widget.onCollapsedChanged(true),
+              icon: const Icon(Icons.chevron_right, size: 18),
+            ),
+          ],
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                widget.hiddenSelectedCount > 0
+                    ? 'скрыто фильтром: ${widget.hiddenSelectedCount}'
+                    : '',
+                style: TextStyle(fontSize: 11, color: palette.textMuted),
               ),
+            ),
             AppTooltip(
               message: 'Снять выделение, не меняя метаданные',
               child: TextButton.icon(
@@ -1426,20 +1312,9 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: _sectionTitle(
-                palette,
-                _isSingle ? 'Действия для файла' : 'Действия для $count файлов',
-              ),
-            ),
-            IconButton(
-              tooltip: 'Свернуть редактор',
-              onPressed: () => widget.onCollapsedChanged(true),
-              icon: const Icon(Icons.expand_more, size: 18),
-            ),
-          ],
+        _sectionTitle(
+          palette,
+          _isSingle ? 'Действия для файла' : 'Действия для $count файлов',
         ),
         const SizedBox(height: AppSpacing.sm),
         ValueListenableBuilder<TextEditingValue>(
@@ -1494,7 +1369,12 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
                 onTap: busy ? null : widget.onRunQc,
               ),
             ),
-            const SizedBox(width: AppSpacing.sm),
+          ],
+        ),
+        // В узкой правой панели четыре кнопки в ряд обрезают подписи.
+        const SizedBox(height: AppSpacing.sm),
+        Row(
+          children: [
             Expanded(
               child: _actionButton(
                 palette,

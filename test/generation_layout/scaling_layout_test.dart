@@ -9,6 +9,7 @@ import 'package:stock_flow/core/state/files_provider.dart';
 import 'package:stock_flow/core/state/workspaces_provider.dart';
 import 'package:stock_flow/core/theme/app_theme.dart';
 import 'package:stock_flow/features/generation/presentation/generation_screen.dart';
+import 'package:stock_flow/features/generation/presentation/widgets/generation_editor_panel.dart';
 import 'package:stock_flow/features/generation/presentation/widgets/generation_scope_bar.dart';
 import 'package:stock_flow/features/organization/application/organization_providers.dart';
 import 'package:stock_flow/features/organization_search/application/organization_search_providers.dart';
@@ -124,17 +125,12 @@ void main() {
               reason: 'overflow при $size и масштабе $textScale',
             );
             expect(find.byType(GenerationScopeBar), findsOneWidget);
-            // Редактор остаётся доступным: на узком окне и при увеличенном
-            // тексте он переходит на вкладки, иначе показывает три колонки.
-            final expectTabs = size.width < 1100 * textScale;
-            if (expectTabs) {
-              expect(find.text('Текст'), findsOneWidget);
-              expect(find.text('Ключи'), findsOneWidget);
-              expect(find.text('Действия'), findsOneWidget);
-            } else {
-              expect(find.textContaining('Действия для'), findsOneWidget);
-              expect(find.textContaining('Применить к'), findsOneWidget);
-            }
+            // Правая панель редактора остаётся доступной на любом окне.
+            expect(find.textContaining('Действия для'), findsOneWidget);
+            expect(find.textContaining('Применить к'), findsOneWidget);
+            final panel = tester.getRect(find.byType(GenerationEditorPanel));
+            expect(panel.right, size.width);
+            expect(panel.height, greaterThan(size.height / 2));
           }
         },
       );

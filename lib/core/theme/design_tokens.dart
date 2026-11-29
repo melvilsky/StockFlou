@@ -41,10 +41,10 @@ abstract final class AppSizes {
   static const double preferredCardMinWidth = 240;
   static const double cardImageAspectRatio = 1.8;
   static const double cardFooterMinHeight = 56;
-  static const double editorDefaultHeight = 248;
-  static const double editorMinHeight = 224;
-  static const double editorMaxHeightFraction = 0.45;
-  static const double editorCollapsedHeight = 52;
+  static const double editorDefaultWidth = 400;
+  static const double editorMinWidth = 340;
+  static const double editorMaxWidth = 640;
+  static const double editorCollapsedWidth = 44;
   static const double controlHeight = 36;
   static const double iconHitArea = 36;
   static const double chipMinHeight = 28;
@@ -56,8 +56,9 @@ abstract final class AppSizes {
   /// Минимальная ширина, на которой верхняя панель ещё остаётся одной строкой.
   static const double compactMinWidth = 1100;
 
-  /// Минимальная видимая высота сетки, которую не должен выдавливать редактор.
-  static const double gridMinVisibleHeight = 220;
+  /// Минимальная видимая ширина сетки, которую не должна выдавливать
+  /// правая панель редактора.
+  static const double gridMinVisibleWidth = 480;
 }
 
 /// Длительности и кривая анимаций интерфейса.

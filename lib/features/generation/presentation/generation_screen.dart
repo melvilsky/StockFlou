@@ -15,6 +15,7 @@ import '../../../core/state/upload_queue_provider.dart';
 import '../../../models/upload_job.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/design_tokens.dart';
+import '../../../core/widgets/app_tooltip.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/services/metadata_service.dart';
 import '../../../core/services/geocoding_service.dart';
@@ -406,7 +407,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
 
   // Нижний общий редактор
   bool _editorCollapsedManual = false;
-  double? _editorHeightOverride;
+  double? _editorWidthOverride;
   bool _isSaving = false;
   int _editorDraftRevision = 0;
 
@@ -2968,7 +2969,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
           autofocus: true,
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final workspaceHeight = constraints.maxHeight;
+              final workspaceWidth = constraints.maxWidth;
               return Column(
                 children: [
                   GenerationScopeBar(
@@ -3028,20 +3029,28 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
                     onRefresh: () => _refreshCurrentWorkspace(),
                   ),
                   Expanded(
-                    child: _buildGridArea(
-                      palette: palette,
-                      scope: scope,
-                      filteredLocals: filteredLocals,
-                      filteredDb: filteredDb,
-                      unfilteredCount:
-                          currentLocalFiles.length + dbFilesInScope.length,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: _buildGridArea(
+                            palette: palette,
+                            scope: scope,
+                            filteredLocals: filteredLocals,
+                            filteredDb: filteredDb,
+                            unfilteredCount:
+                                currentLocalFiles.length +
+                                dbFilesInScope.length,
+                          ),
+                        ),
+                        _buildEditorArea(
+                          palette,
+                          batchInfo,
+                          hiddenSelectedCount,
+                          workspaceWidth,
+                        ),
+                      ],
                     ),
-                  ),
-                  _buildEditorArea(
-                    palette,
-                    batchInfo,
-                    hiddenSelectedCount,
-                    workspaceHeight,
                   ),
                 ],
               );
@@ -3390,53 +3399,61 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     required IconData icon,
     required String message,
   }) {
+    // Сетка рядом с правой панелью узкая: длинная подсказка может не
+    // поместиться по высоте на маленьком окне.
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 56, color: palette.textMuted),
-          const SizedBox(height: AppSpacing.md),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 13, color: palette.textMuted),
-          ),
-          const SizedBox(height: AppSpacing.lg),
-          OutlinedButton.icon(
-            onPressed: _pickFile,
-            icon: const Icon(Icons.add, size: 16),
-            label: const Text('Открыть папку'),
-          ),
-        ],
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(AppSizes.pagePadding),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 56, color: palette.textMuted),
+            const SizedBox(height: AppSpacing.md),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: palette.textMuted),
+            ),
+            const SizedBox(height: AppSpacing.lg),
+            OutlinedButton.icon(
+              onPressed: _pickFile,
+              icon: const Icon(Icons.add, size: 16),
+              label: const Text('Открыть папку'),
+            ),
+          ],
+        ),
       ),
     );
   }
 
-  // ─── Нижний редактор ───────────────────────────────────────────────────────
+  // ─── Правая панель редактора ──────────────────────────────────────────────
 
   Widget _buildEditorArea(
     AppPalette palette,
     BatchFieldInfo batchInfo,
     int hiddenSelectedCount,
-    double workspaceHeight,
+    double workspaceWidth,
   ) {
-    final maxByFraction = workspaceHeight * AppSizes.editorMaxHeightFraction;
     final maxEditor = math.min(
-      maxByFraction,
-      workspaceHeight - AppSizes.scopeBar - AppSizes.gridMinVisibleHeight,
+      AppSizes.editorMaxWidth,
+      workspaceWidth - AppSizes.gridMinVisibleWidth,
     );
-    final forceCollapsed = maxEditor < AppSizes.editorMinHeight;
-    final isCollapsed =
-        _selectedPaths.isEmpty || _editorCollapsedManual || forceCollapsed;
-    if (isCollapsed) {
-      if (_selectedPaths.isEmpty) {
-        return const SizedBox(
-          height: AppSizes.editorCollapsedHeight,
-          child: _CollapsedEditorHint(),
-        );
-      }
+    final forceCollapsed = maxEditor < AppSizes.editorMinWidth;
+    final width = (_editorWidthOverride ?? AppSizes.editorDefaultWidth).clamp(
+      AppSizes.editorMinWidth,
+      math.max(AppSizes.editorMinWidth, maxEditor),
+    ).toDouble();
+    if (_selectedPaths.isEmpty) {
+      // Подсказка занимает ширину панели, чтобы сетка не перестраивалась
+      // при первом выделении.
       return SizedBox(
-        height: AppSizes.editorCollapsedHeight,
+        width: forceCollapsed ? AppSizes.editorCollapsedWidth : width,
+        child: _CollapsedEditorHint(compact: forceCollapsed),
+      );
+    }
+    if (_editorCollapsedManual || forceCollapsed) {
+      return SizedBox(
+        width: AppSizes.editorCollapsedWidth,
         child: _CollapsedEditorBar(
           onExpand:
               () =>
@@ -3446,20 +3463,16 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
         ),
       );
     }
-    final height = (_editorHeightOverride ?? AppSizes.editorDefaultHeight)
-        .clamp(AppSizes.editorMinHeight, maxEditor);
     return SizedBox(
-      height: height,
+      width: width,
       child: _buildEditorPanel(
         batchInfo: batchInfo,
         hiddenSelectedCount: hiddenSelectedCount,
-        height: height,
-        onHeightChanged: (value) {
+        width: width,
+        onWidthChanged: (value) {
           setState(() {
-            _editorHeightOverride = value.clamp(
-              AppSizes.editorMinHeight,
-              maxEditor,
-            );
+            _editorWidthOverride =
+                value.clamp(AppSizes.editorMinWidth, maxEditor).toDouble();
           });
         },
       ),
@@ -3469,8 +3482,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
   Widget _buildEditorPanel({
     required BatchFieldInfo batchInfo,
     required int hiddenSelectedCount,
-    required double height,
-    required ValueChanged<double> onHeightChanged,
+    required double width,
+    required ValueChanged<double> onWidthChanged,
     bool inSheet = false,
   }) {
     return GenerationEditorPanel(
@@ -3513,14 +3526,15 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
         }
         setState(() => _editorCollapsedManual = value);
       },
-      height: height,
-      onHeightChanged: inSheet ? (_) {} : onHeightChanged,
+      width: width,
+      onWidthChanged: inSheet ? (_) {} : onWidthChanged,
     );
   }
 
   void _showEditorSheet(BatchFieldInfo batchInfo, int hiddenSelectedCount) {
     final size = MediaQuery.sizeOf(context);
-    final height = (size.height * 0.75).clamp(AppSizes.editorMinHeight, 760.0);
+    final height = (size.height * 0.85).clamp(320.0, 900.0);
+    final width = math.min(size.width - 48, AppSizes.editorDefaultWidth + 80);
     showDialog<void>(
       context: context,
       builder:
@@ -3530,7 +3544,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
               borderRadius: BorderRadius.circular(AppRadius.panel),
             ),
             child: SizedBox(
-              width: math.min(size.width - 48, 1100),
+              width: width,
               height: height,
               child: Column(
                 children: [
@@ -3565,8 +3579,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
                     child: _buildEditorPanel(
                       batchInfo: batchInfo,
                       hiddenSelectedCount: hiddenSelectedCount,
-                      height: height,
-                      onHeightChanged: (_) {},
+                      width: width,
+                      onWidthChanged: (_) {},
                       inSheet: true,
                     ),
                   ),
@@ -3837,31 +3851,57 @@ class _GridItem {
 }
 
 class _CollapsedEditorHint extends StatelessWidget {
-  const _CollapsedEditorHint();
+  final bool compact;
+
+  const _CollapsedEditorHint({this.compact = false});
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    const message = 'Выберите файлы для редактирования';
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: AppSizes.pagePadding),
+      padding: const EdgeInsets.all(AppSizes.pagePadding),
       decoration: BoxDecoration(
         color: palette.surface,
-        border: Border(top: BorderSide(color: palette.border)),
+        border: Border(left: BorderSide(color: palette.border)),
       ),
-      child: Row(
-        children: [
-          Icon(Icons.edit_note_outlined, size: 18, color: palette.textMuted),
-          const SizedBox(width: AppSpacing.sm),
-          Text(
-            'Выберите файлы для редактирования',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w500,
-              color: palette.text,
-            ),
-          ),
-        ],
-      ),
+      alignment: compact ? Alignment.topCenter : Alignment.center,
+      child:
+          compact
+              ? AppTooltip(
+                message: message,
+                child: Icon(
+                  Icons.edit_note_outlined,
+                  size: 18,
+                  color: palette.textMuted,
+                ),
+              )
+              : Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.edit_note_outlined,
+                    size: 32,
+                    color: palette.textMuted,
+                  ),
+                  const SizedBox(height: AppSpacing.sm),
+                  Text(
+                    message,
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: palette.text,
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.xs),
+                  Text(
+                    'Массовые действия станут доступны после выделения',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 12, color: palette.textMuted),
+                  ),
+                ],
+              ),
     );
   }
 }
@@ -3875,26 +3915,16 @@ class _CollapsedEditorBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: AppSizes.pagePadding),
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
       decoration: BoxDecoration(
         color: palette.surface,
-        border: Border(top: BorderSide(color: palette.border)),
+        border: Border(left: BorderSide(color: palette.border)),
       ),
-      child: Row(
-        children: [
-          Icon(Icons.edit_note_outlined, size: 18, color: palette.textMuted),
-          const SizedBox(width: AppSpacing.sm),
-          Expanded(
-            child: Text(
-              'Редактор свёрнут',
-              style: TextStyle(fontSize: 13, color: palette.text),
-            ),
-          ),
-          TextButton(
-            onPressed: onExpand,
-            child: const Text('Открыть редактор'),
-          ),
-        ],
+      alignment: Alignment.topCenter,
+      child: IconButton(
+        tooltip: 'Открыть редактор',
+        onPressed: onExpand,
+        icon: const Icon(Icons.chevron_left, size: 20),
       ),
     );
   }
