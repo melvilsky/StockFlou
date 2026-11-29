@@ -199,6 +199,29 @@ void main() {
     );
   });
 
+  testWidgets('подсказка для AI доступна при выделении всех файлов', (
+    tester,
+  ) async {
+    await pumpScreen(tester);
+    await selectAll(tester);
+
+    final hint = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField &&
+          (widget.decoration?.hintText ?? '').contains(
+            'Подсказка для AI ко всем 3 файлам',
+          ),
+    );
+    expect(hint, findsOneWidget);
+    await tester.enterText(hint, 'Christmas market, Düsseldorf');
+    await tester.pumpAndSettle();
+    // Подсказка не считается правкой метаданных файлов.
+    expect(
+      tester.widget<FilledButton>(applyButton('Применить к 3 файлам')).onPressed,
+      isNull,
+    );
+  });
+
   testWidgets('явная очистка заголовка очищает его у выбранных файлов', (
     tester,
   ) async {

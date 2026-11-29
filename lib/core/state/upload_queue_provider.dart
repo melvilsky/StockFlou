@@ -21,28 +21,115 @@ final stockUploadGatewayProvider = Provider<StockUploadGateway>(
   (ref) => const CompositeUploadGateway(),
 );
 
+/// Задание, прерванное закрытием приложения, возвращается в очередь.
+UploadJob resetInterruptedJob(UploadJob job) =>
+    job.status == UploadJobStatus.uploading
+        ? job.copyWith(status: UploadJobStatus.pending, progress: 0)
+        : job;
+
+String uploadSlot(String stockKey, String fileId) => '$stockKey|$fileId';
+
+bool _occupiesSlot(UploadJob job) =>
+    job.status == UploadJobStatus.pending ||
+    job.status == UploadJobStatus.uploading ||
+    job.status == UploadJobStatus.paused;
+
+/// Пары «сток|файл», которые уже стоят в очереди или успешно загружены.
+Set<String> queuedOrUploadedSlots(List<UploadJob> jobs) => {
+  for (final job in jobs)
+    if (_occupiesSlot(job) || job.status == UploadJobStatus.success)
+      uploadSlot(job.stockKey, job.fileId),
+};
+
+/// Время создания самого нового задания (в очереди или успешного) на пару
+/// «сток|файл».
+Map<String, int> _newestLiveJobTime(List<UploadJob> jobs) {
+  final newest = <String, int>{};
+  for (final job in jobs) {
+    if (!_occupiesSlot(job) && job.status != UploadJobStatus.success) continue;
+    final slot = uploadSlot(job.stockKey, job.fileId);
+    final known = newest[slot];
+    if (known == null || job.createdAt > known) newest[slot] = job.createdAt;
+  }
+  return newest;
+}
+
+/// Ожидающее задание лишнее, если для того же файла и стока есть более новое
+/// (в очереди или успешное): иначе один файл уйдёт на сток несколько раз.
+/// Повторная отправка после успеха создаётся позже успеха и поэтому остаётся.
+List<UploadJob> cancelSupersededPending(List<UploadJob> jobs) {
+  final newest = _newestLiveJobTime(jobs);
+  return [
+    for (final job in jobs)
+      job.status == UploadJobStatus.pending &&
+              job.createdAt < newest[uploadSlot(job.stockKey, job.fileId)]!
+          ? job.copyWith(status: UploadJobStatus.cancelled)
+          : job,
+  ];
+}
+
+/// Ошибки, после которых файл так и не попал на сток: без более нового
+/// задания в очереди и без более новой успешной загрузки.
+List<UploadJob> unresolvedErrors(List<UploadJob> jobs) {
+  final newest = _newestLiveJobTime(jobs);
+  return [
+    for (final job in jobs)
+      if (job.status == UploadJobStatus.error &&
+          (newest[uploadSlot(job.stockKey, job.fileId)] ?? -1) <= job.createdAt)
+        job,
+  ];
+}
+
 class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
   bool _processing = false;
 
   @override
   Future<List<UploadJob>> build() async {
-    return DatabaseHelper.instance.getUploadJobs();
+    final jobs = await DatabaseHelper.instance.getUploadJobs();
+    // После перезапуска «uploading» в базе никто не выполняет: без сброса такие
+    // задания занимают все слоты, и очередь не стартует.
+    final restored = [for (final job in jobs) resetInterruptedJob(job)];
+    for (var i = 0; i < jobs.length; i++) {
+      if (!identical(jobs[i], restored[i])) {
+        await DatabaseHelper.instance.updateUploadJob(restored[i]);
+      }
+    }
+    return restored;
   }
 
-  Future<void> enqueueFiles({
+  /// Ставит файлы в очередь на [stockKey] и запускает загрузку.
+  /// Возвращает, сколько добавлено и сколько отсеяно (уже в очереди /
+  /// не проходят фильтр тегов стока), чтобы UI не сообщал о мнимом успехе.
+  Future<({int added, int alreadyQueued, int filteredByTags})> enqueueFiles({
     required List<AppFile> files,
     required String stockKey,
     required UploadProtocol protocol,
   }) async {
+    var alreadyQueued = 0;
+    var filteredByTags = 0;
     final now = DateTime.now().millisecondsSinceEpoch;
     final jobs = <UploadJob>[];
     final settings = ref.read(settingsProvider).value;
+    final inQueue = {
+      for (final job in state.value ?? const <UploadJob>[])
+        if (_occupiesSlot(job)) uploadSlot(job.stockKey, job.fileId),
+    };
 
     for (final file in files) {
       if (!file.workflowStatus.canBeQueuedForUpload) continue;
+      // Повторный клик не должен ставить тот же файл в очередь второй раз.
+      if (!inQueue.add(uploadSlot(stockKey, file.id))) {
+        alreadyQueued++;
+        continue;
+      }
 
-      // Tag routing: skip files whose tags don't match this stock's filter
-      if (settings != null && !settings.stockAcceptsTags(stockKey, file.tags)) {
+      // Сток может не принимать Editorial или AI-контент.
+      if (settings != null &&
+          !settings.stockAcceptsTags(stockKey, [
+            ...file.tags,
+            if (file.isEditorial) AppTags.editorial,
+          ])) {
+        filteredByTags++;
         continue;
       }
 
@@ -58,11 +145,20 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
           updatedAt: now,
         ),
       );
-      final ready = file.copyWith(workflowStatus: WorkflowStatus.readyToUpload);
-      await ref.read(filesProvider.notifier).updateFile(ready);
+      if (file.workflowStatus != WorkflowStatus.uploaded) {
+        final ready = file.copyWith(
+          workflowStatus: WorkflowStatus.readyToUpload,
+        );
+        await ref.read(filesProvider.notifier).updateFile(ready);
+      }
     }
 
-    if (jobs.isEmpty) return;
+    final result = (
+      added: jobs.length,
+      alreadyQueued: alreadyQueued,
+      filteredByTags: filteredByTags,
+    );
+    if (jobs.isEmpty) return result;
 
     final current = state.value ?? [];
     state = AsyncData([...jobs, ...current]);
@@ -70,6 +166,7 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
       await DatabaseHelper.instance.insertUploadJob(job);
     }
     unawaited(processQueue());
+    return result;
   }
 
   Future<void> processQueue() async {
@@ -80,13 +177,21 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
     const maxConcurrentJobs = 3;
 
     try {
+      final before = state.value ?? const <UploadJob>[];
+      final cleaned = cancelSupersededPending(before);
+      state = AsyncData(cleaned);
+      for (var i = 0; i < before.length; i++) {
+        if (!identical(before[i], cleaned[i])) {
+          await DatabaseHelper.instance.updateUploadJob(cleaned[i]);
+        }
+      }
+
       while (true) {
         final jobs = state.value ?? [];
 
         // Count how many are currently uploading
-        final currentlyUploading = jobs
-            .where((j) => j.status == UploadJobStatus.uploading)
-            .length;
+        final currentlyUploading =
+            jobs.where((j) => j.status == UploadJobStatus.uploading).length;
 
         // If we are already at capacity, stop attempting to start new ones.
         // We will trigger processQueue again when one finishes.
@@ -98,16 +203,17 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
         final next = jobs.firstWhere(
           (job) => job.status == UploadJobStatus.pending,
           // null if none left
-          orElse: () => const UploadJob(
-            id: '',
-            fileId: '',
-            filePath: '',
-            filename: '',
-            stockKey: '',
-            protocol: UploadProtocol.sftp,
-            createdAt: 0,
-            updatedAt: 0,
-          ),
+          orElse:
+              () => const UploadJob(
+                id: '',
+                fileId: '',
+                filePath: '',
+                filename: '',
+                stockKey: '',
+                protocol: UploadProtocol.sftp,
+                createdAt: 0,
+                updatedAt: 0,
+              ),
         );
 
         if (next.id.isEmpty) {
@@ -185,16 +291,57 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
     unawaited(processQueue());
   }
 
+  /// Убирает из списка отменённые и ошибочные задания. Успешные остаются:
+  /// по ним приложение знает, что файл уже загружен на сток.
   Future<void> clearInactive() async {
     final jobs = state.value ?? [];
-    final activeJobs = jobs.where((j) => 
-      j.status == UploadJobStatus.pending || 
-      j.status == UploadJobStatus.uploading || 
-      j.status == UploadJobStatus.paused
-    ).toList();
-    
-    state = AsyncData(activeJobs);
+    state = AsyncData([
+      for (final job in jobs)
+        if (job.status != UploadJobStatus.cancelled &&
+            job.status != UploadJobStatus.error)
+          job,
+    ]);
     await DatabaseHelper.instance.clearInactiveJobs();
+  }
+
+  /// Ставит ожидающие задания стока на паузу; уже идущие загрузки доходят.
+  Future<void> pauseStock(String stockKey) =>
+      _moveStockJobs(stockKey, UploadJobStatus.pending, UploadJobStatus.paused);
+
+  Future<void> resumeStock(String stockKey) async {
+    await _moveStockJobs(
+      stockKey,
+      UploadJobStatus.paused,
+      UploadJobStatus.pending,
+    );
+    unawaited(processQueue());
+  }
+
+  Future<void> _moveStockJobs(
+    String stockKey,
+    UploadJobStatus from,
+    UploadJobStatus to,
+  ) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final before = state.value ?? const <UploadJob>[];
+    final after = [
+      for (final job in before)
+        job.stockKey == stockKey && job.status == from
+            ? job.copyWith(status: to, updatedAt: now)
+            : job,
+    ];
+    state = AsyncData(after);
+    for (var i = 0; i < before.length; i++) {
+      if (!identical(before[i], after[i])) {
+        await DatabaseHelper.instance.updateUploadJob(after[i]);
+      }
+    }
+  }
+
+  Future<void> retryJobs(Iterable<String> jobIds) async {
+    for (final id in jobIds.toList()) {
+      await retryJob(id);
+    }
   }
 
   Future<void> cancelAll() async {

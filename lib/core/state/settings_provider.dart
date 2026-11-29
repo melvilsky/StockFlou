@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../models/app_file.dart';
 import '../../models/stock_credentials.dart';
 
 class SettingsState {
@@ -9,8 +10,8 @@ class SettingsState {
   final StockCredentials adobeCredentials;
   final StockCredentials shutterstockCredentials;
 
-  /// Per-stock allowed tag sets. Empty set = accept all files (no filter).
-  /// e.g. {'adobe': {'ai_generated'}, 'shutterstock': {'editorial', 'ai_generated'}}
+  /// Особые метки, которые принимает каждый сток (см. [acceptedTags]).
+  /// Нет ключа — значение по умолчанию; пустой набор — только обычные файлы.
   final Map<String, Set<String>> stockTagFilters;
 
   /// Default number of keywords requested from the AI generation API.
@@ -48,12 +49,26 @@ class SettingsState {
     );
   }
 
-  /// Returns true if [file tags] pass this stock's tag filter.
-  /// If the stock has no configured filters → always accept.
+  /// Метки особого контента, которые сток может не принимать.
+  static const specialTags = {AppTags.editorial, AppTags.aiGenerated};
+
+  // Shutterstock не принимает AI-контент от авторов.
+  static const _defaultAccepted = {
+    'adobe': {AppTags.editorial, AppTags.aiGenerated},
+    'shutterstock': {AppTags.editorial},
+  };
+
+  /// Особые метки, с которыми сток принимает файлы.
+  Set<String> acceptedTags(String stockKey) =>
+      stockTagFilters[stockKey] ?? _defaultAccepted[stockKey] ?? specialTags;
+
+  /// Обычный файл без особых меток идёт на любой сток; файл с меткой —
+  /// только туда, где каждая его особая метка принимается.
   bool stockAcceptsTags(String stockKey, List<String> fileTags) {
-    final allowed = stockTagFilters[stockKey];
-    if (allowed == null || allowed.isEmpty) return true;
-    return fileTags.any((t) => allowed.contains(t));
+    final accepted = acceptedTags(stockKey);
+    return fileTags.every(
+      (t) => !specialTags.contains(t) || accepted.contains(t),
+    );
   }
 }
 

@@ -12,6 +12,7 @@ import '../../../../core/widgets/single_click_area.dart';
 import '../../../../models/app_file.dart';
 import '../../../../models/workflow_status.dart';
 import 'media_file_meta.dart';
+import 'video_thumbnail_cache.dart';
 
 /// Small text label used above form fields.
 class GenerationFormLabel extends StatelessWidget {
@@ -328,14 +329,41 @@ class _MediaThumbnail extends StatelessWidget {
       );
     }
     if (AppConstants.isVideo(path)) {
-      return Container(
-        color: palette.field,
-        alignment: Alignment.center,
-        child: Icon(
-          Icons.play_circle_outline,
-          size: 36,
-          color: palette.textMuted,
-        ),
+      final playIcon = Icon(
+        Icons.play_circle_outline,
+        size: 36,
+        color: palette.textMuted,
+      );
+      return FutureBuilder<String?>(
+        future: VideoThumbnailCache.load(path),
+        builder: (context, snapshot) {
+          final thumb = snapshot.data;
+          return Container(
+            color: palette.field,
+            alignment: Alignment.center,
+            child:
+                thumb == null
+                    ? playIcon
+                    : Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image.file(
+                          File(thumb),
+                          fit: BoxFit.cover,
+                          gaplessPlayback: true,
+                          errorBuilder: (_, __, ___) => Center(child: playIcon),
+                        ),
+                        const Center(
+                          child: Icon(
+                            Icons.play_circle_outline,
+                            size: 36,
+                            color: Colors.white70,
+                          ),
+                        ),
+                      ],
+                    ),
+          );
+        },
       );
     }
     return Image.file(

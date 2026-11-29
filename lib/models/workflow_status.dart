@@ -42,9 +42,11 @@ extension WorkflowStatusX on WorkflowStatus {
     }
   }
 
+  /// Файл уже отправленный на один сток можно поставить в очередь на другой.
   bool get canBeQueuedForUpload {
     return this == WorkflowStatus.readyToUpload ||
-        this == WorkflowStatus.metadataReady;
+        this == WorkflowStatus.metadataReady ||
+        this == WorkflowStatus.uploaded;
   }
 }
 

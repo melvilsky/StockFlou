@@ -1,214 +1,215 @@
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/state/files_provider.dart';
 import '../../../core/state/upload_queue_provider.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/design_tokens.dart';
 import '../../../core/widgets/app_tooltip.dart';
 import '../../../core/widgets/single_click_area.dart';
 import '../../../models/upload_job.dart';
-import '../../../models/app_file.dart';
-import '../../../models/workflow_status.dart';
-import '../../../models/qc_report.dart';
-import '../../../core/services/qc_checker.dart';
 import '../../../core/state/history_filter_provider.dart';
 import '../../../core/state/active_stocks_provider.dart';
-import 'widgets/duplicate_upload_dialog.dart';
-import 'widgets/qc_report_dialog.dart';
+
+const _stocks = [('adobe', 'Adobe Stock'), ('shutterstock', 'Shutterstock')];
+
+String _stockName(String key) =>
+    _stocks.where((s) => s.$1 == key).firstOrNull?.$2 ?? key;
 
 class HistoryScreen extends ConsumerWidget {
-  /// Встроенный режим: экран показан внутри общей оболочки, у которой уже есть
-  /// верхняя панель. Внутренний AppBar не рисуется, а фильтры очереди и
-  /// активные стоки переезжают в компактную строку над списком.
   final bool embedded;
 
   const HistoryScreen({super.key, this.embedded = false});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final queueState = ref.watch(uploadQueueProvider);
-    final filesState = ref.watch(filesProvider);
-    final currentFilter = ref.watch(historyFilterProvider);
+    final palette = AppPalette.of(context);
+    final allJobs = ref.watch(uploadQueueProvider).value ?? const <UploadJob>[];
+    final filter = ref.watch(historyFilterProvider);
+    final activeStocks = ref.watch(activeStocksProvider);
+    final queue = ref.read(uploadQueueProvider.notifier);
 
-    final allJobs = queueState.value ?? const <UploadJob>[];
-    List<UploadJob> jobs;
-    switch (currentFilter) {
-      case UploadFilter.all:
-        jobs = allJobs;
-        break;
-      case UploadFilter.uploading:
-        jobs =
-            allJobs
-                .where((j) => j.status == UploadJobStatus.uploading)
-                .toList();
-        break;
-      case UploadFilter.pending:
-        jobs =
-            allJobs.where((j) => j.status == UploadJobStatus.pending).toList();
-        break;
-      case UploadFilter.success:
-        jobs =
-            allJobs.where((j) => j.status == UploadJobStatus.success).toList();
-        break;
-      case UploadFilter.error:
-        jobs = allJobs.where((j) => j.status == UploadJobStatus.error).toList();
-        break;
-    }
-    final files = filesState.value ?? const [];
-    final readyFiles =
-        files.where((f) => f.workflowStatus.canBeQueuedForUpload).toList();
+    final errors = unresolvedErrors(allJobs);
+    List<UploadJob> withStatus(UploadJobStatus status) =>
+        allJobs.where((j) => j.status == status).toList();
+    final uploading = withStatus(UploadJobStatus.uploading);
+    final waiting = [
+      ...withStatus(UploadJobStatus.paused),
+      ...withStatus(UploadJobStatus.pending),
+    ];
+    final done = withStatus(UploadJobStatus.success);
 
-    final uploadingCount =
-        allJobs.where((j) => j.status == UploadJobStatus.uploading).length;
-    final pendingCount =
-        allJobs.where((j) => j.status == UploadJobStatus.pending).length;
-    final completedCount =
-        allJobs.where((j) => j.status == UploadJobStatus.success).length;
+    final hasCleanable = allJobs.any(
+      (j) =>
+          j.status == UploadJobStatus.cancelled ||
+          j.status == UploadJobStatus.error,
+    );
 
-    final queueActions = _queueActions(context, ref, readyFiles);
+    final entries = <Widget>[
+      if (filter == UploadFilter.all || filter == UploadFilter.uploading)
+        for (final job in uploading) _JobRow(job: job),
+      if (filter == UploadFilter.all || filter == UploadFilter.error)
+        for (final group in _groupErrors(errors)) ...[
+          _ErrorGroupRow(
+            message: group.key,
+            count: group.value.length,
+            onRetryAll: () => queue.retryJobs(group.value.map((j) => j.id)),
+          ),
+          // В общем списке одинаковые ошибки свёрнуты в одну строку.
+          if (filter == UploadFilter.error)
+            for (final job in group.value) _JobRow(job: job),
+        ],
+      if (filter == UploadFilter.all || filter == UploadFilter.pending)
+        for (final job in waiting) _JobRow(job: job),
+      if (filter == UploadFilter.success)
+        for (final job in done) _JobRow(job: job),
+      if (filter == UploadFilter.all && done.isNotEmpty)
+        _DoneSummaryRow(
+          count: done.length,
+          onShow:
+              () => ref
+                  .read(historyFilterProvider.notifier)
+                  .setFilter(UploadFilter.success),
+        ),
+    ];
+
+    final counts = {
+      UploadFilter.uploading: uploading.length,
+      UploadFilter.pending: waiting.length,
+      UploadFilter.success: done.length,
+      UploadFilter.error: errors.length,
+    };
 
     return Scaffold(
       backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-      appBar:
-          embedded
-              ? null
-              : AppBar(
-                title: const Text('Upload Queue'),
-                backgroundColor: colorScheme.surface,
-                scrolledUnderElevation: 0,
-                actions: [...queueActions, const SizedBox(width: 16)],
-              ),
       body: Padding(
-        padding: EdgeInsets.all(embedded ? AppSizes.pagePadding : 24),
+        padding: const EdgeInsets.all(AppSizes.pagePadding),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (embedded) ...[
-              _buildEmbeddedControls(context, ref, currentFilter),
-              const SizedBox(height: AppSpacing.md),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: queueActions,
-                ),
-              ),
-              const SizedBox(height: AppSpacing.md),
-            ],
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _StatCard(title: 'Uploading', count: uploadingCount.toString()),
-                const SizedBox(width: 12),
-                _StatCard(title: 'Pending', count: pendingCount.toString()),
-                const SizedBox(width: 12),
-                _StatCard(title: 'Completed', count: completedCount.toString()),
+                for (final (index, stock) in _stocks.indexed) ...[
+                  if (index > 0) const SizedBox(width: AppSpacing.md),
+                  Expanded(
+                    child: _StockCard(
+                      stockKey: stock.$1,
+                      name: stock.$2,
+                      jobs:
+                          allJobs.where((j) => j.stockKey == stock.$1).toList(),
+                      errorCount:
+                          errors.where((j) => j.stockKey == stock.$1).length,
+                      active: activeStocks.contains(stock.$1),
+                    ),
+                  ),
+                ],
               ],
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: AppSpacing.md),
+            Wrap(
+              spacing: AppSpacing.sm,
+              runSpacing: AppSpacing.sm,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                // Кнопка запускает только то, что уже стоит в очереди:
+                // файлы добавляются кнопкой «В очередь» на вкладке «Файлы».
+                AppTooltip(
+                  message:
+                      waiting.isEmpty
+                          ? 'Очередь пуста. Выделите файлы на вкладке «Файлы» '
+                              'и нажмите «В очередь».'
+                          : 'Продолжить загрузку файлов из очереди.',
+                  child: FilledButton.icon(
+                    onPressed:
+                        waiting.isEmpty
+                            ? null
+                            : () {
+                              for (final stock in _stocks) {
+                                queue.resumeStock(stock.$1);
+                              }
+                            },
+                    icon: const Icon(Icons.cloud_upload_outlined, size: 16),
+                    label: Text(
+                      waiting.isEmpty
+                          ? 'Очередь пуста'
+                          : 'Загрузить очередь (${waiting.length})',
+                    ),
+                  ),
+                ),
+                AppTooltip(
+                  message:
+                      'Снять с очереди всё, что ещё не загружено. '
+                      'Успешные загрузки остаются в истории.',
+                  child: TextButton.icon(
+                    onPressed:
+                        uploading.isEmpty && waiting.isEmpty
+                            ? null
+                            : queue.cancelAll,
+                    icon: const Icon(Icons.cancel_outlined, size: 16),
+                    label: const Text('Отменить все'),
+                  ),
+                ),
+                AppTooltip(
+                  message:
+                      'Убрать из списка отменённые и ошибочные задания. '
+                      'Загруженные остаются в истории.',
+                  child: TextButton.icon(
+                    onPressed: hasCleanable ? queue.clearInactive : null,
+                    icon: const Icon(Icons.clear_all, size: 16),
+                    label: const Text('Очистить ошибки и отменённые'),
+                  ),
+                ),
+                const SizedBox(width: AppSpacing.sm),
+                for (final item in UploadFilter.values)
+                  _HistoryChip(
+                    label:
+                        counts[item] == null
+                            ? item.label
+                            : '${item.label} · ${counts[item]}',
+                    icon: _filterIcon(item),
+                    selected: filter == item,
+                    tooltip: 'Показать: ${item.label}',
+                    onTap:
+                        () => ref
+                            .read(historyFilterProvider.notifier)
+                            .setFilter(item),
+                  ),
+              ],
+            ),
+            const SizedBox(height: AppSpacing.md),
             Expanded(
               child: Container(
+                clipBehavior: Clip.antiAlias,
                 decoration: BoxDecoration(
-                  color: colorScheme.surface,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: colorScheme.outline),
+                  color: palette.surface,
+                  borderRadius: BorderRadius.circular(AppRadius.control),
+                  border: Border.all(
+                    color: palette.border,
+                    width: AppStroke.normal,
+                  ),
                 ),
                 child:
-                    jobs.isEmpty
-                        ? const Center(
+                    entries.isEmpty
+                        ? Center(
                           child: Text(
-                            'Очередь пуста. Добавьте ready-to-upload файлы.',
+                            filter == UploadFilter.all
+                                ? 'Очередь пуста. Отметьте стоки и нажмите «Загрузить на стоки».'
+                                : 'Здесь пока ничего нет.',
+                            style: TextStyle(color: palette.textMuted),
                           ),
                         )
                         : ListView.separated(
-                          itemCount: jobs.length,
+                          itemCount: entries.length,
                           separatorBuilder:
-                              (_, __) => Divider(
-                                height: 1,
-                                color: colorScheme.outline,
-                              ),
-                          itemBuilder: (context, index) {
-                            final job = jobs[index];
-                            return _JobRow(job: job);
-                          },
+                              (_, __) =>
+                                  Divider(height: 1, color: palette.border),
+                          itemBuilder: (_, index) => entries[index],
                         ),
               ),
             ),
           ],
         ),
-      ),
-    );
-  }
-
-  /// Компактная строка фильтров очереди и активных стоков — перенос блока,
-  /// который раньше жил в постоянном сайдбаре оболочки.
-  Widget _buildEmbeddedControls(
-    BuildContext context,
-    WidgetRef ref,
-    UploadFilter currentFilter,
-  ) {
-    final palette = AppPalette.of(context);
-    final activeStocks = ref.watch(activeStocksProvider);
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSpacing.sm,
-        vertical: AppSpacing.xs + 2,
-      ),
-      decoration: BoxDecoration(
-        color: palette.surface,
-        borderRadius: BorderRadius.circular(AppRadius.control),
-        border: Border.all(color: palette.border, width: AppStroke.normal),
-      ),
-      child: Wrap(
-        spacing: AppSpacing.xs,
-        runSpacing: AppSpacing.xs,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        children: [
-          for (final filter in UploadFilter.values)
-            _HistoryChip(
-              label: filter.label,
-              icon: _filterIcon(filter),
-              selected: currentFilter == filter,
-              tooltip: 'Фильтр очереди: ${filter.label}',
-              onTap:
-                  () => ref
-                      .read(historyFilterProvider.notifier)
-                      .setFilter(filter),
-            ),
-          Container(
-            width: AppStroke.normal,
-            height: AppSpacing.xl,
-            margin: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
-            color: palette.border,
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: AppSpacing.xs),
-            child: Text(
-              'Стоки:',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                color: palette.textMuted,
-              ),
-            ),
-          ),
-          for (final stock in const [
-            ('adobe', 'Adobe Stock'),
-            ('shutterstock', 'Shutterstock'),
-          ])
-            _HistoryChip(
-              label: stock.$2,
-              icon: Icons.cloud_outlined,
-              checkbox: true,
-              selected: activeStocks.contains(stock.$1),
-              tooltip: 'Учитывать ${stock.$2} при постановке файлов в очередь',
-              onTap:
-                  () =>
-                      ref.read(activeStocksProvider.notifier).toggle(stock.$1),
-            ),
-        ],
       ),
     );
   }
@@ -227,155 +228,190 @@ class HistoryScreen extends ConsumerWidget {
         return Icons.error_outline;
     }
   }
+}
 
-  /// Действия очереди. Один и тот же набор используется в AppBar (обычный
-  /// режим) и в строке над списком (встроенный режим).
-  List<Widget> _queueActions(
-    BuildContext context,
-    WidgetRef ref,
-    List<AppFile> readyFiles,
-  ) {
-    return [
-      TextButton.icon(
-        onPressed:
-            readyFiles.isEmpty
-                ? null
-                : () async {
-                  final activeStocks = ref.read(activeStocksProvider);
-                  if (activeStocks.isEmpty) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Выберите хотя бы один сток для загрузки.',
-                        ),
-                      ),
-                    );
-                    return;
-                  }
+List<MapEntry<String, List<UploadJob>>> _groupErrors(List<UploadJob> errors) {
+  final groups = <String, List<UploadJob>>{};
+  for (final job in errors) {
+    groups
+        .putIfAbsent(job.errorMessage ?? 'Неизвестная ошибка', () => [])
+        .add(job);
+  }
+  return groups.entries.toList();
+}
 
-                  for (final stockKey in activeStocks) {
-                    // 1. Run QC
-                    final checker = QcChecker();
-                    final reports = <String, QcReport>{};
-                    bool hasIssues = false;
-                    for (final file in readyFiles) {
-                      final report = checker.validateFile(file, stockKey);
-                      if (!report.isClean) {
-                        reports[file.id] = report;
-                        hasIssues = true;
-                      }
-                    }
+/// Сводка по одному стоку: сколько загружено, что в очереди, пауза.
+class _StockCard extends ConsumerWidget {
+  const _StockCard({
+    required this.stockKey,
+    required this.name,
+    required this.jobs,
+    required this.errorCount,
+    required this.active,
+  });
 
-                    // 2. If issues found, show dialog
-                    if (hasIssues) {
-                      final shouldProceed = await showDialog<bool>(
-                        context: context,
-                        builder:
-                            (ctx) => QcReportDialog(
-                              files: readyFiles,
-                              reports: reports,
-                            ),
-                      );
-                      if (!context.mounted) return;
-                      // If user cancelled or dialog was blocked by errors
-                      if (shouldProceed != true) continue;
-                    }
+  final String stockKey;
+  final String name;
+  final List<UploadJob> jobs;
+  final int errorCount;
+  final bool active;
 
-                    // 3. Duplicate checks (свежий снимок очереди на момент клика)
-                    final currentJobs =
-                        ref.read(uploadQueueProvider).value ??
-                        const <UploadJob>[];
-                    final uploadedFilesToStock =
-                        currentJobs
-                            .where(
-                              (j) =>
-                                  j.status == UploadJobStatus.success &&
-                                  j.stockKey == stockKey,
-                            )
-                            .map((j) => j.fileId)
-                            .toSet();
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = AppPalette.of(context);
+    int count(UploadJobStatus status) =>
+        jobs.where((j) => j.status == status).length;
+    final uploaded = count(UploadJobStatus.success);
+    final uploading = count(UploadJobStatus.uploading);
+    final pending = count(UploadJobStatus.pending);
+    final paused = count(UploadJobStatus.paused);
+    final total = uploaded + uploading + pending + paused;
+    final queue = ref.read(uploadQueueProvider.notifier);
 
-                    List<AppFile> filesToEnqueue = [];
-                    bool applyToAllDecision = false;
-                    DuplicateAction? globalAction;
-
-                    if (context.mounted) {
-                      for (final file in readyFiles) {
-                        if (uploadedFilesToStock.contains(file.id)) {
-                          if (applyToAllDecision && globalAction != null) {
-                            if (globalAction == DuplicateAction.queueAgain) {
-                              filesToEnqueue.add(file);
-                            }
-                            continue;
-                          }
-
-                          final stockName =
-                              stockKey == 'adobe'
-                                  ? 'Adobe Stock'
-                                  : 'Shutterstock';
-                          final result =
-                              await showDialog<DuplicateUploadResult>(
-                                context: context,
-                                builder:
-                                    (ctx) => DuplicateUploadDialog(
-                                      filename: file.filename,
-                                      stockName: stockName,
-                                    ),
-                              );
-                          if (!context.mounted) return;
-
-                          if (result == null) {
-                            continue; // Dialog dismissed, we skip by default
-                          }
-
-                          if (result.applyToAll) {
-                            applyToAllDecision = true;
-                            globalAction = result.action;
-                          }
-
-                          if (result.action == DuplicateAction.queueAgain) {
-                            filesToEnqueue.add(file);
-                          }
-                        } else {
-                          filesToEnqueue.add(file);
-                        }
-                      }
-                    }
-
-                    // 4. Queue files
-                    if (context.mounted && filesToEnqueue.isNotEmpty) {
-                      ref
-                          .read(uploadQueueProvider.notifier)
-                          .enqueueFiles(
-                            files: filesToEnqueue,
-                            stockKey: stockKey,
-                            protocol: uploadProtocolForStock(stockKey),
-                          );
-                    }
-                  }
-                },
-        icon: const Icon(Icons.add),
-        label: Text('Queue ready (${readyFiles.length})'),
-      ),
-      const SizedBox(width: 8),
-      OutlinedButton.icon(
-        onPressed: () => ref.read(uploadQueueProvider.notifier).processQueue(),
-        icon: const Icon(Icons.play_arrow, size: 16),
-        label: const Text('Start'),
-      ),
-      const SizedBox(width: 8),
-      TextButton.icon(
-        onPressed: () => ref.read(uploadQueueProvider.notifier).cancelAll(),
-        icon: const Icon(Icons.cancel_outlined, size: 16),
-        label: const Text('Cancel all'),
-      ),
-      const SizedBox(width: 8),
-      TextButton.icon(
-        onPressed: () => ref.read(uploadQueueProvider.notifier).clearInactive(),
-        icon: const Icon(Icons.clear_all, size: 16),
-        label: const Text('Clear inactive'),
-      ),
+    final details = [
+      if (uploading > 0) 'идёт $uploading',
+      if (pending > 0) 'ждёт $pending',
+      if (paused > 0) 'на паузе $paused',
     ];
+
+    return Container(
+      padding: const EdgeInsets.all(AppSpacing.md),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        borderRadius: BorderRadius.circular(AppRadius.control),
+        border: Border.all(
+          color: active ? palette.selection : palette.border,
+          width: AppStroke.normal,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _HistoryChip(
+                label: name,
+                icon: Icons.cloud_outlined,
+                checkbox: true,
+                selected: active,
+                tooltip: 'Загружать новые файлы на $name',
+                onTap:
+                    () => ref
+                        .read(activeStocksProvider.notifier)
+                        .toggle(stockKey),
+              ),
+              const Spacer(),
+              if (paused > 0)
+                IconButton(
+                  tooltip: 'Продолжить загрузку на $name',
+                  onPressed: () => queue.resumeStock(stockKey),
+                  icon: const Icon(Icons.play_arrow, size: 18),
+                )
+              else
+                IconButton(
+                  tooltip: 'Поставить $name на паузу',
+                  onPressed:
+                      pending > 0 ? () => queue.pauseStock(stockKey) : null,
+                  icon: const Icon(Icons.pause, size: 18),
+                ),
+            ],
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text(
+            total == 0 ? 'Нет заданий' : 'Загружено $uploaded из $total',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w600,
+              color: palette.text,
+            ),
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          LinearProgressIndicator(
+            value: total == 0 ? 0 : uploaded / total,
+            minHeight: 6,
+            borderRadius: BorderRadius.circular(3),
+            color: palette.success,
+            backgroundColor: palette.surfaceRaised,
+            semanticsLabel: 'Прогресс загрузки на $name',
+          ),
+          const SizedBox(height: AppSpacing.sm),
+          Text.rich(
+            TextSpan(
+              style: TextStyle(fontSize: 12, color: palette.textMuted),
+              children: [
+                TextSpan(
+                  text: details.isEmpty ? 'Очередь пуста' : details.join(' · '),
+                ),
+                if (errorCount > 0)
+                  TextSpan(
+                    text: ' · ошибок $errorCount',
+                    style: TextStyle(
+                      color: palette.error,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Одинаковые ошибки одной строкой с повтором всей группы.
+class _ErrorGroupRow extends StatelessWidget {
+  const _ErrorGroupRow({
+    required this.message,
+    required this.count,
+    required this.onRetryAll,
+  });
+
+  final String message;
+  final int count;
+  final VoidCallback onRetryAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return ListTile(
+      leading: Icon(Icons.error_outline, color: palette.error),
+      title: Text(
+        'Не загружено файлов: $count',
+        style: TextStyle(color: palette.text, fontWeight: FontWeight.w600),
+      ),
+      subtitle: Text(
+        message,
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: palette.error, fontSize: 12),
+      ),
+      trailing: OutlinedButton.icon(
+        onPressed: onRetryAll,
+        icon: const Icon(Icons.refresh, size: 16),
+        label: const Text('Повторить все'),
+      ),
+    );
+  }
+}
+
+class _DoneSummaryRow extends StatelessWidget {
+  const _DoneSummaryRow({required this.count, required this.onShow});
+
+  final int count;
+  final VoidCallback onShow;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return ListTile(
+      leading: Icon(Icons.check_circle_outline, color: palette.success),
+      title: Text(
+        'Загружено файлов: $count',
+        style: TextStyle(color: palette.text),
+      ),
+      trailing: TextButton(onPressed: onShow, child: const Text('Показать')),
+    );
   }
 }
 
@@ -500,152 +536,91 @@ class _HistoryChipState extends State<_HistoryChip> {
   }
 }
 
-class _StatCard extends StatelessWidget {
-  final String title;
-  final String count;
-
-  const _StatCard({required this.title, required this.count});
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: colorScheme.surface,
-          borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: colorScheme.outline),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              title,
-              style: TextStyle(
-                color: colorScheme.onSurface.withValues(alpha: 0.7),
-              ),
-            ),
-            const SizedBox(height: 6),
-            Text(
-              count,
-              style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class _JobRow extends ConsumerWidget {
-  final UploadJob job;
-
   const _JobRow({required this.job});
+
+  final UploadJob job;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final palette = AppPalette.of(context);
+    final queue = ref.read(uploadQueueProvider.notifier);
+    final percent = (job.progress.clamp(0.0, 1.0) * 100).round();
+    final (label, color) = switch (job.status) {
+      UploadJobStatus.uploading => ('идёт $percent%', palette.selection),
+      UploadJobStatus.paused => ('пауза', palette.warning),
+      UploadJobStatus.success => ('загружено', palette.success),
+      UploadJobStatus.error => ('ошибка', palette.error),
+      UploadJobStatus.cancelled => ('отменено', palette.textMuted),
+      UploadJobStatus.pending => ('ждёт', palette.textMuted),
+    };
+    final Widget? action = switch (job.status) {
+      UploadJobStatus.uploading => IconButton(
+        tooltip: 'Пауза',
+        onPressed: () => queue.pauseJob(job.id),
+        icon: const Icon(Icons.pause, size: 18),
+      ),
+      UploadJobStatus.paused => IconButton(
+        tooltip: 'Продолжить',
+        onPressed: () => queue.resumeJob(job.id),
+        icon: const Icon(Icons.play_arrow, size: 18),
+      ),
+      UploadJobStatus.error => IconButton(
+        tooltip: 'Повторить',
+        onPressed: () => queue.retryJob(job.id),
+        icon: const Icon(Icons.refresh, size: 18),
+      ),
+      UploadJobStatus.pending => IconButton(
+        tooltip: 'Убрать из очереди',
+        onPressed: () => queue.cancelJob(job.id),
+        icon: const Icon(Icons.close, size: 18),
+      ),
+      _ => null,
+    };
+    final showProgress =
+        job.status == UploadJobStatus.uploading ||
+        job.status == UploadJobStatus.paused;
+
     return ListTile(
-      title: Text(job.filename, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          RichText(
-            text: TextSpan(
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-              children: [
-                TextSpan(
-                  text:
-                      '${job.stockKey.toUpperCase()} • ${job.protocol.label} • ',
-                ),
-                TextSpan(
-                  text: job.status.storageValue,
-                  style: TextStyle(
-                    fontWeight: FontWeight.w600,
-                    color:
-                        job.status == UploadJobStatus.success
-                            ? const Color(0xFF4ADE80)
-                            : job.status == UploadJobStatus.error
-                            ? const Color(0xFFF87171)
-                            : job.status == UploadJobStatus.uploading
-                            ? const Color(0xFF60A5FA)
-                            : const Color(0xFF9CA3AF),
-                  ),
-                ),
-              ],
+      dense: true,
+      title: Text(
+        job.filename,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(color: palette.text),
+      ),
+      subtitle: Text.rich(
+        TextSpan(
+          style: TextStyle(fontSize: 12, color: palette.textMuted),
+          children: [
+            TextSpan(text: '${_stockName(job.stockKey)} · '),
+            TextSpan(
+              text: label,
+              style: TextStyle(color: color, fontWeight: FontWeight.w600),
             ),
-          ),
-          if (job.status == UploadJobStatus.error && job.errorMessage != null)
-            Text(
-              job.errorMessage!,
-              style: TextStyle(
-                color: Theme.of(context).colorScheme.error,
-                fontSize: 12,
-              ),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-        ],
+            if (job.status == UploadJobStatus.error && job.errorMessage != null)
+              TextSpan(text: ' · ${job.errorMessage}'),
+          ],
+        ),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
       trailing: SizedBox(
-        width: 260,
+        width: 220,
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.end,
           children: [
-            Expanded(
-              child: LinearProgressIndicator(
-                value:
-                    (job.status == UploadJobStatus.success)
-                        ? 1.0
-                        : (job.status == UploadJobStatus.uploading ||
-                            job.status == UploadJobStatus.paused)
-                        ? (job.progress <= 0
-                            ? null
-                            : job.progress.clamp(0.0, 1.0))
-                        : 0.0,
+            if (showProgress)
+              Expanded(
+                child: LinearProgressIndicator(
+                  value:
+                      job.progress <= 0 ? null : job.progress.clamp(0.0, 1.0),
+                  color: color,
+                  backgroundColor: palette.surfaceRaised,
+                  semanticsLabel: 'Прогресс ${job.filename}',
+                ),
               ),
-            ),
-            Semantics(
-              container: true,
-              child: IconButton(
-                tooltip: 'Pause',
-                onPressed:
-                    job.status == UploadJobStatus.uploading
-                        ? () => ref
-                            .read(uploadQueueProvider.notifier)
-                            .pauseJob(job.id)
-                        : null,
-                icon: const Icon(Icons.pause, size: 18),
-              ),
-            ),
-            Semantics(
-              container: true,
-              child: IconButton(
-                tooltip: 'Resume',
-                onPressed:
-                    job.status == UploadJobStatus.paused
-                        ? () => ref
-                            .read(uploadQueueProvider.notifier)
-                            .resumeJob(job.id)
-                        : null,
-                icon: const Icon(Icons.play_arrow, size: 18),
-              ),
-            ),
-            Semantics(
-              container: true,
-              child: IconButton(
-                tooltip: 'Retry',
-                onPressed:
-                    job.status == UploadJobStatus.error
-                        ? () => ref
-                            .read(uploadQueueProvider.notifier)
-                            .retryJob(job.id)
-                        : null,
-                icon: const Icon(Icons.refresh, size: 18),
-              ),
-            ),
+            if (action != null) action,
           ],
         ),
       ),

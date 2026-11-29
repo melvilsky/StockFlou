@@ -81,7 +81,6 @@ class _AppTopBarState extends ConsumerState<AppTopBar> {
   static final Object _navTapGroup = Object();
 
   final OverlayPortalController _navController = OverlayPortalController();
-  final LayerLink _navLink = LayerLink();
   final FocusNode _scopeFocusNode = FocusNode(debugLabel: 'AppTopBar.scope');
   final FocusNode _navFocusNode = FocusNode(debugLabel: 'AppTopBar.navigation');
   final MenuController _importController = MenuController();
@@ -396,95 +395,92 @@ class _AppTopBarState extends ConsumerState<AppTopBar> {
 
     return TapRegion(
       groupId: _navTapGroup,
-      child: OverlayPortal(
+      child: OverlayPortal.overlayChildLayoutBuilder(
         controller: _navController,
-        overlayChildBuilder: (context) => _buildNavOverlay(context, palette),
-        child: CompositedTransformTarget(
-          link: _navLink,
-          child: FocusableActionDetector(
-            focusNode: _scopeFocusNode,
-            onShowHoverHighlight:
-                (value) => setState(() => _scopeHovered = value),
-            onShowFocusHighlight:
-                (value) => setState(() => _scopeFocused = value),
-            actions: {
-              ActivateIntent: CallbackAction<ActivateIntent>(
-                onInvoke: (_) {
-                  _toggleNav();
-                  return null;
-                },
-              ),
-            },
-            child: Semantics(
-              container: true,
-              excludeSemantics: true,
-              button: true,
-              expanded: _navOpen,
-              label: 'Область: ${scope.name}',
-              hint: 'Открыть папки, проекты, коллекции и отбор',
+        overlayChildBuilder:
+            (context, info) => _buildNavOverlay(context, palette, info),
+        child: FocusableActionDetector(
+          focusNode: _scopeFocusNode,
+          onShowHoverHighlight:
+              (value) => setState(() => _scopeHovered = value),
+          onShowFocusHighlight:
+              (value) => setState(() => _scopeFocused = value),
+          actions: {
+            ActivateIntent: CallbackAction<ActivateIntent>(
+              onInvoke: (_) {
+                _toggleNav();
+                return null;
+              },
+            ),
+          },
+          child: Semantics(
+            container: true,
+            excludeSemantics: true,
+            button: true,
+            expanded: _navOpen,
+            label: 'Область: ${scope.name}',
+            hint: 'Открыть папки, проекты, коллекции и отбор',
+            onTap: _toggleNav,
+            child: SingleClickArea(
               onTap: _toggleNav,
-              child: SingleClickArea(
-                onTap: _toggleNav,
-                child: AppTooltip(
-                  message: scope.tooltip,
-                  child: AnimatedContainer(
-                    duration: _motionDuration(context),
-                    curve: AppMotion.easing,
-                    width: width,
-                    height: AppSizes.controlHeight,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: AppSpacing.md,
+              child: AppTooltip(
+                message: scope.tooltip,
+                child: AnimatedContainer(
+                  duration: _motionDuration(context),
+                  curve: AppMotion.easing,
+                  width: width,
+                  height: AppSizes.controlHeight,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: AppSpacing.md,
+                  ),
+                  decoration: BoxDecoration(
+                    color: backgroundColor,
+                    borderRadius: BorderRadius.circular(AppRadius.control),
+                    border: Border.all(
+                      color: borderColor,
+                      width: AppStroke.normal,
                     ),
-                    decoration: BoxDecoration(
-                      color: backgroundColor,
-                      borderRadius: BorderRadius.circular(AppRadius.control),
-                      border: Border.all(
-                        color: borderColor,
-                        width: AppStroke.normal,
-                      ),
-                    ),
-                    foregroundDecoration:
-                        _scopeFocused
-                            ? BoxDecoration(
-                              borderRadius: BorderRadius.circular(
-                                AppRadius.control,
-                              ),
-                              border: Border.all(
-                                color: palette.selection,
-                                width: AppStroke.focus,
-                              ),
-                            )
-                            : null,
-                    child: Row(
-                      children: [
-                        Icon(
-                          scope.icon,
-                          size: 18,
-                          color:
-                              _navOpen ? palette.selection : palette.textMuted,
-                        ),
-                        const SizedBox(width: AppSpacing.sm),
-                        Expanded(
-                          child: Text(
-                            scope.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              height: 1.35,
-                              color: palette.text,
+                  ),
+                  foregroundDecoration:
+                      _scopeFocused
+                          ? BoxDecoration(
+                            borderRadius: BorderRadius.circular(
+                              AppRadius.control,
                             ),
+                            border: Border.all(
+                              color: palette.selection,
+                              width: AppStroke.focus,
+                            ),
+                          )
+                          : null,
+                  child: Row(
+                    children: [
+                      Icon(
+                        scope.icon,
+                        size: 18,
+                        color: _navOpen ? palette.selection : palette.textMuted,
+                      ),
+                      const SizedBox(width: AppSpacing.sm),
+                      Expanded(
+                        child: Text(
+                          scope.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            height: 1.35,
+                            color: palette.text,
                           ),
                         ),
-                        const SizedBox(width: AppSpacing.xs),
-                        Icon(
-                          Icons.expand_more,
-                          size: 16,
-                          color: palette.textMuted,
-                        ),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(width: AppSpacing.xs),
+                      Icon(
+                        Icons.expand_more,
+                        size: 16,
+                        color: palette.textMuted,
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -495,56 +491,64 @@ class _AppTopBarState extends ConsumerState<AppTopBar> {
     );
   }
 
-  Widget _buildNavOverlay(BuildContext context, AppPalette palette) {
+  // Не CompositedTransformFollower: тултипы внутри follower-слоя падают
+  // на ассерте «paint transform cannot be reliably computed».
+  Widget _buildNavOverlay(
+    BuildContext context,
+    AppPalette palette,
+    OverlayChildLayoutInfo info,
+  ) {
     final maxHeight = MediaQuery.sizeOf(context).height * 0.7;
-    return Align(
-      alignment: Alignment.topLeft,
-      child: CompositedTransformFollower(
-        link: _navLink,
-        showWhenUnlinked: false,
-        targetAnchor: Alignment.bottomLeft,
-        followerAnchor: Alignment.topLeft,
-        offset: const Offset(0, AppSpacing.sm),
-        child: TapRegion(
-          groupId: _navTapGroup,
-          onTapOutside: (_) => _closeNav(),
-          child: CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.escape): _closeNav,
-            },
-            child: Focus(
-              focusNode: _navFocusNode,
-              autofocus: true,
-              child: Material(
-                color: Colors.transparent,
-                child: Container(
-                  width: 384,
-                  constraints: BoxConstraints(maxHeight: maxHeight),
-                  decoration: BoxDecoration(
-                    color: palette.surface,
-                    borderRadius: BorderRadius.circular(AppRadius.panel),
-                    border: Border.all(
-                      color: palette.border,
-                      width: AppStroke.normal,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(
-                          alpha:
-                              Theme.of(context).brightness == Brightness.dark
-                                  ? 0.45
-                                  : 0.16,
-                        ),
-                        blurRadius: 24,
-                        offset: const Offset(0, 8),
+    final origin = MatrixUtils.transformPoint(
+      info.childPaintTransform,
+      Offset(0, info.childSize.height + AppSpacing.sm),
+    );
+    return Stack(
+      children: [
+        Positioned(
+          left: origin.dx,
+          top: origin.dy,
+          child: TapRegion(
+            groupId: _navTapGroup,
+            onTapOutside: (_) => _closeNav(),
+            child: CallbackShortcuts(
+              bindings: {
+                const SingleActivator(LogicalKeyboardKey.escape): _closeNav,
+              },
+              child: Focus(
+                focusNode: _navFocusNode,
+                autofocus: true,
+                child: Material(
+                  color: Colors.transparent,
+                  child: Container(
+                    width: 384,
+                    constraints: BoxConstraints(maxHeight: maxHeight),
+                    decoration: BoxDecoration(
+                      color: palette.surface,
+                      borderRadius: BorderRadius.circular(AppRadius.panel),
+                      border: Border.all(
+                        color: palette.border,
+                        width: AppStroke.normal,
                       ),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(AppRadius.panel),
-                    child: _AppNavPopover(
-                      onClose: _closeNav,
-                      onSelected: _onAreaSelected,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                            alpha:
+                                Theme.of(context).brightness == Brightness.dark
+                                    ? 0.45
+                                    : 0.16,
+                          ),
+                          blurRadius: 24,
+                          offset: const Offset(0, 8),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(AppRadius.panel),
+                      child: _AppNavPopover(
+                        onClose: _closeNav,
+                        onSelected: _onAreaSelected,
+                      ),
                     ),
                   ),
                 ),
@@ -552,7 +556,7 @@ class _AppTopBarState extends ConsumerState<AppTopBar> {
             ),
           ),
         ),
-      ),
+      ],
     );
   }
 

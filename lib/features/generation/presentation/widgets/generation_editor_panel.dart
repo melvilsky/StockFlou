@@ -166,6 +166,8 @@ class GenerationEditorPanel extends ConsumerStatefulWidget {
   final ValueChanged<BatchEditRequest> onApplyBatch;
   final ValueChanged<BatchEditRequest?> onBatchDraftChanged;
 
+  /// Подсказка для AI; общая для одного файла и для всего выделения.
+  final TextEditingController aiHintController;
   final VoidCallback onGenerateAI;
   final VoidCallback onGenerateBatchAI;
   final VoidCallback onExportCsv;
@@ -198,6 +200,7 @@ class GenerationEditorPanel extends ConsumerStatefulWidget {
     required this.onSingleChanged,
     required this.onApplyBatch,
     required this.onBatchDraftChanged,
+    required this.aiHintController,
     required this.onGenerateAI,
     required this.onGenerateBatchAI,
     required this.onExportCsv,
@@ -1437,6 +1440,31 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
               icon: const Icon(Icons.expand_more, size: 18),
             ),
           ],
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: widget.aiHintController,
+          builder: (context, value, _) => TextField(
+            controller: widget.aiHintController,
+            maxLines: 2,
+            minLines: 1,
+            // Длиннее 150 символов подсказка в запрос не попадёт.
+            maxLength: 150,
+            style: const TextStyle(fontSize: 13),
+            decoration: InputDecoration(
+              hintText: _isSingle
+                  ? 'Подсказка для AI: событие, место, бренд…'
+                  : 'Подсказка для AI ко всем $count файлам: событие, место…',
+              counterText: '',
+              suffixIcon: value.text.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Очистить подсказку',
+                      onPressed: widget.aiHintController.clear,
+                      icon: const Icon(Icons.backspace_outlined, size: 15),
+                    ),
+            ),
+          ),
         ),
         const SizedBox(height: AppSpacing.sm),
         Row(

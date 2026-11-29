@@ -301,6 +301,46 @@ class DatabaseHelper {
     return result.map((map) => AppFile.fromMap(map)).toList();
   }
 
+  Future<AppFile?> getFileByPath(String path) async {
+    final db = await database;
+    final rows = await db.query(
+      'files',
+      where: 'path = ?',
+      whereArgs: [path],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    return AppFile.fromMap(rows.first);
+  }
+
+  /// Меняет путь записи каталога и ожидающих заданий. История успешных,
+  /// ошибочных и отменённых загрузок остаётся с прежним путём.
+  Future<void> relocateCatalogFile({
+    required String id,
+    required String path,
+    required String filename,
+  }) async {
+    final db = await database;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await db.transaction((txn) async {
+      final updated = await txn.update(
+        'files',
+        {'path': path, 'filename': filename},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      if (updated == 0) {
+        throw StateError('Catalog file not found: $id');
+      }
+      await txn.update(
+        'upload_jobs',
+        {'file_path': path, 'filename': filename, 'updated_at': now},
+        where: 'file_id = ? AND status IN (?, ?)',
+        whereArgs: [id, 'pending', 'paused'],
+      );
+    });
+  }
+
   Future<void> updateFile(AppFile file) async {
     final db = await database;
     await db.update(
@@ -359,8 +399,8 @@ class DatabaseHelper {
     final db = await database;
     await db.delete(
       'upload_jobs',
-      where: 'status IN (?, ?, ?)',
-      whereArgs: ['success', 'cancelled', 'error'],
+      where: 'status IN (?, ?)',
+      whereArgs: ['cancelled', 'error'],
     );
   }
 }

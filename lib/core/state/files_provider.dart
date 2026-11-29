@@ -22,6 +22,11 @@ class FilesNotifier extends AsyncNotifier<List<AppFile>> {
     return existingFiles;
   }
 
+  Future<void> reload() async {
+    final files = await DatabaseHelper.instance.getAllFiles();
+    state = AsyncData(await _filterExistingFiles(files));
+  }
+
   Future<void> syncWithDisk() async {
     final currentFiles = state.value ?? [];
     final existing = await _filterExistingFiles(currentFiles);

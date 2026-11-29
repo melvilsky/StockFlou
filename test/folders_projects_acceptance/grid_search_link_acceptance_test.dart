@@ -10,6 +10,7 @@ import 'package:stock_flow/core/state/workspaces_provider.dart';
 import 'package:stock_flow/features/folder_navigation/domain/folder_access.dart';
 import 'package:stock_flow/features/folder_navigation/domain/folder_navigation_models.dart';
 import 'package:stock_flow/features/generation/presentation/generation_screen.dart';
+import 'package:stock_flow/features/generation/presentation/widgets/generation_scope_bar.dart';
 import 'package:stock_flow/features/organization/application/organization_providers.dart';
 import 'package:stock_flow/features/organization_search/application/organization_search_providers.dart';
 import 'package:stock_flow/models/app_file.dart';
@@ -353,6 +354,50 @@ void main() {
       expect(restored.scope.projectId, 'saved_proj_123');
       expect(restored.filters.query, 'saved_query');
       expect(restored.scrollOffset, 150.0);
+    });
+
+    testWidgets('сохранённый фильтр «Фото» виден в меню и снимается через «Все типы»', (tester) async {
+      tester.view.physicalSize = const Size(1920, 1080);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      final inMemoryStorage = InMemorySearchSettingsStorage();
+      await inMemoryStorage.saveSettings(
+        const OrganizationSearchSettings(
+          filters: SearchFilterCriteria(mediaCategory: MediaCategoryFilter.image),
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          searchSettingsStorageProvider.overrideWithValue(inMemoryStorage),
+          filesProvider.overrideWith(() => AcceptanceFilesNotifier([])),
+          settingsProvider.overrideWith(
+            () => SettingsNotifier()..state = AsyncData(SettingsState(apiKey: 'key')),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(home: Scaffold(body: GenerationScreen())),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      GenerationScopeBar bar() => tester.widget(find.byType(GenerationScopeBar));
+      expect(bar().filterType, 'images');
+
+      bar().onFilterTypeChanged('all');
+      await tester.pumpAndSettle();
+
+      expect(bar().filterType, 'all');
+      expect(container.read(organizationSearchSettingsProvider).filters.mediaCategory, isNull);
     });
   });
 

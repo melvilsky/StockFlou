@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'core/constants/app_constants.dart';
+import 'core/database/database_helper.dart';
 import 'core/services/window_config_service.dart';
+import 'features/file_operations/services/crash_recovery_service.dart';
 import 'core/state/history_filter_provider.dart';
 import 'core/state/navigation_provider.dart';
 import 'core/theme/app_theme.dart';
@@ -18,6 +20,11 @@ Future<void> main() async {
   StockFlowBinding();
 
   await windowManager.ensureInitialized();
+  try {
+    await CrashRecoveryService(DatabaseHelper.instance).recover();
+  } catch (error, stack) {
+    debugPrint('File operation recovery failed: $error\n$stack');
+  }
 
   final windowConfig = WindowConfigService();
   final windowOptions = await windowConfig.getStoredWindowOptions();

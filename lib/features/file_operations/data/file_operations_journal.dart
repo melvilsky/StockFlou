@@ -36,6 +36,15 @@ class FileOperationsJournal {
     }
   }
 
+  Future<void> remove(String id) async {
+    final db = await _helper.database;
+    await db.delete(
+      'file_operations_journal',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
   Future<FileOperationJournalEntry?> get(String id) async {
     final db = await _helper.database;
     final rows = await db.query(

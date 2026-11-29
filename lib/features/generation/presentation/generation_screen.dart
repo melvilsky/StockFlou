@@ -24,6 +24,7 @@ import '../../../core/state/files_provider.dart';
 import '../../../core/state/settings_provider.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/state/active_grid_selection_provider.dart';
+import '../../file_operations/presentation/file_operation_commands.dart';
 import '../../folder_navigation/domain/folder_access.dart';
 import '../../organization/application/organization_providers.dart';
 import '../../organization_search/application/organization_search_providers.dart';
@@ -386,8 +387,16 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
   int? _lastSelectedIndex;
 
   // Filters / представление
-  /// 'all' | 'images' | 'videos'
-  String _filterType = 'all';
+  /// 'all' | 'images' | 'videos' — производное от сохранённого
+  /// criteria.mediaCategory, чтобы меню не расходилось с применённым фильтром.
+  String get _filterType => switch (ref
+      .read(organizationSearchSettingsProvider)
+      .filters
+      .mediaCategory) {
+    MediaCategoryFilter.image => 'images',
+    MediaCategoryFilter.video => 'videos',
+    _ => 'all',
+  };
 
   /// Active tag filters (OR logic — file must have at least one matching tag).
   Set<String> _activeTagFilters = {};
@@ -660,13 +669,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     final searchSettings = ref.read(organizationSearchSettingsProvider);
     final criteria = searchSettings.filters;
 
-    // Type filter: объединяет локальный переключатель и criteria.mediaCategory
-    final isImagesOnly =
-        _filterType == 'images' ||
-        criteria.mediaCategory == MediaCategoryFilter.image;
-    final isVideosOnly =
-        _filterType == 'videos' ||
-        criteria.mediaCategory == MediaCategoryFilter.video;
+    final isImagesOnly = criteria.mediaCategory == MediaCategoryFilter.image;
+    final isVideosOnly = criteria.mediaCategory == MediaCategoryFilter.video;
 
     if (isImagesOnly) {
       filteredLocals =
@@ -1568,21 +1572,28 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       final existing = dbFiles.firstWhereOrNull((f) => f.path == path);
       final fileCity = existing?.editorialCity?.trim() ?? '';
       final fileCountry = existing?.editorialCountry?.trim() ?? '';
-      final isEditorial = pending?.editorial ??
-          (existing?.isEditorial ?? batchIsEditorial);
-      final city = pending?.cityTouched == true
-          ? pending!.city
-          : (fileCity.isNotEmpty ? fileCity : editorialSnapshot.city.trim());
-      final country = pending?.countryTouched == true
-          ? pending!.country
-          : (fileCountry.isNotEmpty
-              ? fileCountry
-              : editorialSnapshot.country.trim());
-      final date = pending?.dateTouched == true
-          ? pending!.date
-          : (existing?.editorialDate != null
-              ? DateTime.fromMillisecondsSinceEpoch(existing!.editorialDate!)
-              : editorialSnapshot.date);
+      final isEditorial =
+          pending?.editorial ?? (existing?.isEditorial ?? batchIsEditorial);
+      final city =
+          pending?.cityTouched == true
+              ? pending!.city
+              : (fileCity.isNotEmpty
+                  ? fileCity
+                  : editorialSnapshot.city.trim());
+      final country =
+          pending?.countryTouched == true
+              ? pending!.country
+              : (fileCountry.isNotEmpty
+                  ? fileCountry
+                  : editorialSnapshot.country.trim());
+      final date =
+          pending?.dateTouched == true
+              ? pending!.date
+              : (existing?.editorialDate != null
+                  ? DateTime.fromMillisecondsSinceEpoch(
+                    existing!.editorialDate!,
+                  )
+                  : editorialSnapshot.date);
       targetContexts.add(
         MetadataGenerationContext(
           targetId: existing?.id,
@@ -2078,9 +2089,10 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
               title: title,
               city: city,
               country: country,
-              date: date == null
-                  ? null
-                  : DateTime.fromMillisecondsSinceEpoch(date),
+              date:
+                  date == null
+                      ? null
+                      : DateTime.fromMillisecondsSinceEpoch(date),
             );
           }
 
@@ -2181,48 +2193,49 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     if (!mounted) return;
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Частичный результат'),
-        content: SizedBox(
-          width: 460,
-          child: SingleChildScrollView(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('Сохранено файлов: $saved'),
-                const SizedBox(height: 8),
-                Text('Не удалось обработать: ${failed.length}'),
-                const SizedBox(height: 8),
-                for (final entry in failed.entries.take(8))
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 4),
-                    child: Text(
-                      '${entry.key}: ${entry.value}',
-                      style: const TextStyle(fontSize: 12),
+      builder:
+          (ctx) => AlertDialog(
+            title: const Text('Частичный результат'),
+            content: SizedBox(
+              width: 460,
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('Сохранено файлов: $saved'),
+                    const SizedBox(height: 8),
+                    Text('Не удалось обработать: ${failed.length}'),
+                    const SizedBox(height: 8),
+                    for (final entry in failed.entries.take(8))
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Text(
+                          '${entry.key}: ${entry.value}',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    if (failed.length > 8)
+                      Text(
+                        '…и ещё ${failed.length - 8}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    const SizedBox(height: 12),
+                    const Text(
+                      'Правки ошибочных файлов остались в форме — их можно повторить.',
+                      style: TextStyle(fontSize: 12),
                     ),
-                  ),
-                if (failed.length > 8)
-                  Text(
-                    '…и ещё ${failed.length - 8}',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Правки ошибочных файлов остались в форме — их можно повторить.',
-                  style: TextStyle(fontSize: 12),
+                  ],
                 ),
-              ],
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Закрыть'),
+              ),
+            ],
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Закрыть'),
-          ),
-        ],
-      ),
     );
   }
 
@@ -2261,10 +2274,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     );
   }
 
-  /// Ставит выбранные файлы в существующую очередь загрузки.
-  ///
-  /// Использует существующий фильтр допуска и активные стоки; публикация
-  /// не выполняется мгновенно, очередь обрабатывается как обычно.
+  /// Ставит выбранные файлы в очередь на активные стоки; загрузка стартует
+  /// сразу. Итог перечисляет добавленные и пропущенные файлы с причиной.
   Future<void> _enqueueSelection() async {
     final dbFiles = ref.read(filesProvider).value ?? const <AppFile>[];
     final selected =
@@ -2281,39 +2292,90 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     final eligible =
         selected.where((f) => f.workflowStatus.canBeQueuedForUpload).toList();
     if (eligible.isEmpty) {
-      _showError(
-        'Нет файлов, готовых к очереди: нужен статус metadata_ready или ready_to_upload.',
-      );
+      _showError('Нет файлов с готовыми метаданными среди выбранных.');
       return;
     }
-    final queue = ref.read(uploadQueueProvider).value ?? const <UploadJob>[];
-    final uploadedIds =
-        queue
-            .where((job) => job.status == UploadJobStatus.success)
-            .map((job) => job.fileId)
-            .toSet();
-    final fresh =
-        eligible.where((f) => !uploadedIds.contains(f.id)).toList();
-    if (fresh.isEmpty) {
-      _showError('Все выбранные файлы уже загружены на выбранные стоки.');
-      return;
-    }
+    final queueNotifier = ref.read(uploadQueueProvider.notifier);
+    final settings = ref.read(settingsProvider).value;
+    final lines = <String>[];
+    var totalAdded = 0;
     for (final stockKey in stocks) {
-      await ref
-          .read(uploadQueueProvider.notifier)
-          .enqueueFiles(
-            files: fresh,
-            stockKey: stockKey,
-            protocol: uploadProtocolForStock(stockKey),
-          );
+      final stockName = _uploadStockName(stockKey);
+      final uploaded = {
+        for (final job
+            in ref.read(uploadQueueProvider).value ?? const <UploadJob>[])
+          if (job.status == UploadJobStatus.success &&
+              job.stockKey == stockKey)
+            job.fileId,
+      };
+      var candidates =
+          eligible.where((file) => !uploaded.contains(file.id)).toList();
+      final alreadyUploaded = eligible.length - candidates.length;
+
+      final checker = QcChecker();
+      final reports = <String, QcReport>{};
+      for (final file in candidates) {
+        final report = checker.validateFile(file, stockKey);
+        if (!report.isClean) reports[file.id] = report;
+      }
+      if (reports.isNotEmpty) {
+        if (!mounted) return;
+        final proceed = await showDialog<bool>(
+          context: context,
+          builder: (_) => QcReportDialog(files: candidates, reports: reports),
+        );
+        if (!mounted) return;
+        if (proceed != true) candidates = const [];
+      }
+
+      final result =
+          candidates.isEmpty
+              ? (added: 0, alreadyQueued: 0, filteredByTags: 0)
+              : await queueNotifier.enqueueFiles(
+                files: candidates,
+                stockKey: stockKey,
+                protocol: uploadProtocolForStock(stockKey),
+              );
+      totalAdded += result.added;
+      final skipped = [
+        if (alreadyUploaded > 0) 'уже загружено: $alreadyUploaded',
+        if (result.alreadyQueued > 0) 'уже в очереди: ${result.alreadyQueued}',
+        if (result.filteredByTags > 0)
+          'сток не принимает метку '
+              '${_tagNames(SettingsState.specialTags.difference(settings?.acceptedTags(stockKey) ?? const {}))}'
+              ': ${result.filteredByTags}',
+        if (reports.isNotEmpty && candidates.isEmpty)
+          'отменено после QC: ${reports.length}',
+      ];
+      lines.add(
+        '$stockName — добавлено ${result.added}'
+        '${skipped.isEmpty ? '' : ' (пропущено ${skipped.join(', ')})'}',
+      );
     }
-    final skipped = eligible.length - fresh.length;
-    _showSuccess(
-      'Добавлено в очередь: ${fresh.length * stocks.length}'
-      '${skipped > 0 ? ' · пропущено уже загруженных: $skipped' : ''}. '
-      'Публикация не выполняется сразу.',
-    );
+    final summary = lines.join('\n');
+    if (totalAdded == 0) {
+      _showError('Ничего не добавлено в очередь.\n$summary');
+    } else {
+      _showSuccess('$summary\nЗагрузка идёт во вкладке «Загрузки».');
+    }
   }
+
+  static String _uploadStockName(String key) => switch (key) {
+    'adobe' => 'Adobe Stock',
+    'shutterstock' => 'Shutterstock',
+    _ => key,
+  };
+
+  static String _tagNames(Set<String>? tags) =>
+      (tags ?? const <String>{})
+          .map(
+            (t) => switch (t) {
+              AppTags.editorial => 'Editorial',
+              AppTags.aiGenerated => 'AI',
+              _ => t,
+            },
+          )
+          .join(' или ');
 
   /// Собирает общие/различные значения выделения для редактора.
   BatchFieldInfo _buildBatchInfo(List<String> paths) {
@@ -2340,9 +2402,10 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     }
     String? commonString(Set<String> values) =>
         values.length == 1 && values.first.isNotEmpty ? values.first : null;
-    final commonKeywords = keywordSets.length == 1
-        ? _parseKeywordList(keywordSets.first)
-        : const <String>[];
+    final commonKeywords =
+        keywordSets.length == 1
+            ? _parseKeywordList(keywordSets.first)
+            : const <String>[];
     final rawDate = dates.length == 1 ? dates.first : null;
     return BatchFieldInfo(
       count: paths.length,
@@ -2359,9 +2422,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       countryMixed: countries.length > 1,
       countryCommon: countries.length == 1 ? countries.first : '',
       dateCommon:
-          rawDate == null
-              ? null
-              : DateTime.fromMillisecondsSinceEpoch(rawDate),
+          rawDate == null ? null : DateTime.fromMillisecondsSinceEpoch(rawDate),
       aiMixed: ais.length > 1,
       aiCommon: ais.length == 1 && ais.first,
     );
@@ -2400,24 +2461,27 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     return showDialog<_StagedBatchChoice>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: Text(message),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(_StagedBatchChoice.stay),
-            child: const Text('Остаться'),
+      builder:
+          (ctx) => AlertDialog(
+            title: Text(title),
+            content: Text(message),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(_StagedBatchChoice.stay),
+                child: const Text('Остаться'),
+              ),
+              TextButton(
+                onPressed:
+                    () => Navigator.of(ctx).pop(_StagedBatchChoice.discard),
+                child: const Text('Отбросить'),
+              ),
+              FilledButton(
+                onPressed:
+                    () => Navigator.of(ctx).pop(_StagedBatchChoice.apply),
+                child: const Text('Применить'),
+              ),
+            ],
           ),
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(_StagedBatchChoice.discard),
-            child: const Text('Отбросить'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(_StagedBatchChoice.apply),
-            child: const Text('Применить'),
-          ),
-        ],
-      ),
     );
   }
 
@@ -2783,9 +2847,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
             _selectedLocalInspectorFile = null;
             _localFiles.removeWhere((f) => f.path == addedFile.path);
             if (_selectedPaths.length == 1) {
-              ref
-                  .read(editorialStateProvider.notifier)
-                  .syncFromFile(addedFile);
+              ref.read(editorialStateProvider.notifier).syncFromFile(addedFile);
             }
           });
         }
@@ -2908,78 +2970,80 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
             builder: (context, constraints) {
               final workspaceHeight = constraints.maxHeight;
               return Column(
-            children: [
-              GenerationScopeBar(
-                breadcrumb: _scopeBreadcrumb(scope),
-                breadcrumbTooltip: _scopeBreadcrumbTooltip(scope),
-                allCount: _filteredCountFor(
-                  ScopeStatusSegment.all,
-                  currentLocalFiles,
-                  dbFilesInScope,
-                ),
-                newCount: _filteredCountFor(
-                  ScopeStatusSegment.newFiles,
-                  currentLocalFiles,
-                  dbFilesInScope,
-                ),
-                readyCount: _filteredCountFor(
-                  ScopeStatusSegment.readyToUpload,
-                  currentLocalFiles,
-                  dbFilesInScope,
-                ),
-                segment: _statusSegment,
-                onSegmentChanged:
-                    (value) => setState(() => _statusSegment = value),
-                selectedCount: _selectedPaths.length,
-                hiddenSelectedCount: hiddenSelectedCount,
-                isGridView: _isGridView,
-                onViewModeChanged:
-                    (value) => setState(() => _isGridView = value),
-                sortMode: _sortMode,
-                onSortChanged: (value) => setState(() => _sortMode = value),
-                filterType: _filterType,
-                onFilterTypeChanged: (value) {
-                  setState(() => _filterType = value);
-                  final category =
-                      value == 'images'
-                          ? MediaCategoryFilter.image
-                          : (value == 'videos'
-                              ? MediaCategoryFilter.video
-                              : null);
-                  ref
-                      .read(organizationSearchSettingsProvider.notifier)
-                      .updateFilters(
-                        (filters) =>
-                            filters.copyWith(mediaCategory: category),
-                      );
-                  ref
-                      .read(organizationSearchSettingsProvider.notifier)
-                      .persist();
-                },
-                activeTagFilters: _activeTagFilters,
-                onTagFiltersChanged:
-                    (updated) => setState(() => _activeTagFilters = updated),
-                visibleCount: filteredDb.length + filteredLocals.length,
-                onSelectAll: selectAllVisible,
-                onRefresh: () => _refreshCurrentWorkspace(),
-              ),
-              Expanded(
-                child: _buildGridArea(
-                  palette: palette,
-                  scope: scope,
-                  filteredLocals: filteredLocals,
-                  filteredDb: filteredDb,
-                  unfilteredCount:
-                      currentLocalFiles.length + dbFilesInScope.length,
-                ),
-              ),
-              _buildEditorArea(
-                palette,
-                batchInfo,
-                hiddenSelectedCount,
-                workspaceHeight,
-              ),
-            ],
+                children: [
+                  GenerationScopeBar(
+                    breadcrumb: _scopeBreadcrumb(scope),
+                    breadcrumbTooltip: _scopeBreadcrumbTooltip(scope),
+                    allCount: _filteredCountFor(
+                      ScopeStatusSegment.all,
+                      currentLocalFiles,
+                      dbFilesInScope,
+                    ),
+                    newCount: _filteredCountFor(
+                      ScopeStatusSegment.newFiles,
+                      currentLocalFiles,
+                      dbFilesInScope,
+                    ),
+                    readyCount: _filteredCountFor(
+                      ScopeStatusSegment.readyToUpload,
+                      currentLocalFiles,
+                      dbFilesInScope,
+                    ),
+                    segment: _statusSegment,
+                    onSegmentChanged:
+                        (value) => setState(() => _statusSegment = value),
+                    selectedCount: _selectedPaths.length,
+                    hiddenSelectedCount: hiddenSelectedCount,
+                    isGridView: _isGridView,
+                    onViewModeChanged:
+                        (value) => setState(() => _isGridView = value),
+                    sortMode: _sortMode,
+                    onSortChanged: (value) => setState(() => _sortMode = value),
+                    filterType: _filterType,
+                    onFilterTypeChanged: (value) {
+                      final category =
+                          value == 'images'
+                              ? MediaCategoryFilter.image
+                              : (value == 'videos'
+                                  ? MediaCategoryFilter.video
+                                  : null);
+                      ref
+                          .read(organizationSearchSettingsProvider.notifier)
+                          .updateFilters(
+                            (filters) => filters.copyWith(
+                              mediaCategory: category,
+                              clearMediaCategory: category == null,
+                            ),
+                          );
+                      ref
+                          .read(organizationSearchSettingsProvider.notifier)
+                          .persist();
+                    },
+                    activeTagFilters: _activeTagFilters,
+                    onTagFiltersChanged:
+                        (updated) =>
+                            setState(() => _activeTagFilters = updated),
+                    visibleCount: filteredDb.length + filteredLocals.length,
+                    onSelectAll: selectAllVisible,
+                    onRefresh: () => _refreshCurrentWorkspace(),
+                  ),
+                  Expanded(
+                    child: _buildGridArea(
+                      palette: palette,
+                      scope: scope,
+                      filteredLocals: filteredLocals,
+                      filteredDb: filteredDb,
+                      unfilteredCount:
+                          currentLocalFiles.length + dbFilesInScope.length,
+                    ),
+                  ),
+                  _buildEditorArea(
+                    palette,
+                    batchInfo,
+                    hiddenSelectedCount,
+                    workspaceHeight,
+                  ),
+                ],
               );
             },
           ),
@@ -3004,16 +3068,21 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
                 .where((part) => part.isNotEmpty)
                 .toList();
         if (parts.isEmpty) return [path];
-        return [if (parts.length > 3) '…', ...parts.skip(parts.length > 3 ? parts.length - 3 : 0)];
+        return [
+          if (parts.length > 3) '…',
+          ...parts.skip(parts.length > 3 ? parts.length - 3 : 0),
+        ];
       case SearchScopeType.project:
         final projects = ref.watch(projectsProvider).value ?? const [];
-        final project =
-            projects.firstWhereOrNull((p) => p.id == scope.projectId);
+        final project = projects.firstWhereOrNull(
+          (p) => p.id == scope.projectId,
+        );
         return ['Проект', project?.name ?? 'без имени'];
       case SearchScopeType.collection:
         final collections = ref.watch(collectionsProvider).value ?? const [];
-        final collection =
-            collections.firstWhereOrNull((c) => c.id == scope.collectionId);
+        final collection = collections.firstWhereOrNull(
+          (c) => c.id == scope.collectionId,
+        );
         return ['Коллекция', collection?.name ?? 'без имени'];
       case SearchScopeType.selection:
         return const ['Отбор'];
@@ -3099,10 +3168,11 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
             final filesState = ref.watch(filesProvider);
             return filesState.when(
               loading: () => const Center(child: CircularProgressIndicator()),
-              error: (e, _) => Center(child: Text('Не удалось загрузить файлы: $e')),
+              error:
+                  (e, _) =>
+                      Center(child: Text('Не удалось загрузить файлы: $e')),
               data: (filesFromProvider) {
-                final workspacePath =
-                    ref.read(workspacesProvider).currentPath;
+                final workspacePath = ref.read(workspacesProvider).currentPath;
                 final isFolderScopeEmpty =
                     scope.type == SearchScopeType.folder &&
                     scope.folderPath.isEmpty &&
@@ -3122,7 +3192,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
                     return _buildEmptyState(
                       palette,
                       icon: switch (scope.type) {
-                        SearchScopeType.project => Icons.business_center_outlined,
+                        SearchScopeType.project =>
+                          Icons.business_center_outlined,
                         SearchScopeType.collection =>
                           Icons.collections_bookmark_outlined,
                         SearchScopeType.selection => Icons.check_box_outlined,
@@ -3170,13 +3241,12 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
                       return GridView.builder(
                         controller: _gridScrollController,
                         padding: const EdgeInsets.all(AppSizes.pagePadding),
-                        gridDelegate:
-                            SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: columns,
-                              crossAxisSpacing: AppSizes.gridGap,
-                              mainAxisSpacing: AppSizes.gridGap,
-                              mainAxisExtent: itemHeight,
-                            ),
+                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                          crossAxisCount: columns,
+                          crossAxisSpacing: AppSizes.gridGap,
+                          mainAxisSpacing: AppSizes.gridGap,
+                          mainAxisExtent: itemHeight,
+                        ),
                         itemCount: items.length,
                         itemBuilder: (context, index) {
                           final item = items[index];
@@ -3227,10 +3297,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     return columns < 1 ? 1 : columns;
   }
 
-  Widget _buildGridList(
-    List<_GridItem> items,
-    List<String> allPaths,
-  ) {
+  Widget _buildGridList(List<_GridItem> items, List<String> allPaths) {
     return ListView.separated(
       controller: _gridScrollController,
       padding: const EdgeInsets.all(AppSizes.pagePadding),
@@ -3356,9 +3423,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     final maxByFraction = workspaceHeight * AppSizes.editorMaxHeightFraction;
     final maxEditor = math.min(
       maxByFraction,
-      workspaceHeight -
-          AppSizes.scopeBar -
-          AppSizes.gridMinVisibleHeight,
+      workspaceHeight - AppSizes.scopeBar - AppSizes.gridMinVisibleHeight,
     );
     final forceCollapsed = maxEditor < AppSizes.editorMinHeight;
     final isCollapsed =
@@ -3374,9 +3439,10 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
         height: AppSizes.editorCollapsedHeight,
         child: _CollapsedEditorBar(
           onExpand:
-              () => forceCollapsed
-                  ? _showEditorSheet(batchInfo, hiddenSelectedCount)
-                  : setState(() => _editorCollapsedManual = false),
+              () =>
+                  forceCollapsed
+                      ? _showEditorSheet(batchInfo, hiddenSelectedCount)
+                      : setState(() => _editorCollapsedManual = false),
         ),
       );
     }
@@ -3427,6 +3493,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       onBatchDraftChanged: (request) {
         _pendingBatchRequest = request;
       },
+      aiHintController: _contextController,
       onGenerateAI: _generateAI,
       onGenerateBatchAI: _generateBatchAI,
       onExportCsv: _handleExportCsv,
@@ -3453,62 +3520,60 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
 
   void _showEditorSheet(BatchFieldInfo batchInfo, int hiddenSelectedCount) {
     final size = MediaQuery.sizeOf(context);
-    final height = (size.height * 0.75).clamp(
-      AppSizes.editorMinHeight,
-      760.0,
-    );
+    final height = (size.height * 0.75).clamp(AppSizes.editorMinHeight, 760.0);
     showDialog<void>(
       context: context,
-      builder: (ctx) => Dialog(
-        backgroundColor: AppPalette.of(ctx).canvas,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(AppRadius.panel),
-        ),
-        child: SizedBox(
-          width: math.min(size.width - 48, 1100),
-          height: height,
-          child: Column(
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppSizes.pagePadding,
-                  AppSpacing.sm,
-                  AppSpacing.xs,
-                  0,
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Редактор метаданных',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: AppPalette.of(ctx).text,
+      builder:
+          (ctx) => Dialog(
+            backgroundColor: AppPalette.of(ctx).canvas,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(AppRadius.panel),
+            ),
+            child: SizedBox(
+              width: math.min(size.width - 48, 1100),
+              height: height,
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSizes.pagePadding,
+                      AppSpacing.sm,
+                      AppSpacing.xs,
+                      0,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Редактор метаданных',
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: AppPalette.of(ctx).text,
+                            ),
+                          ),
                         ),
-                      ),
+                        IconButton(
+                          tooltip: 'Закрыть',
+                          onPressed: () => Navigator.of(ctx).pop(),
+                          icon: const Icon(Icons.close, size: 18),
+                        ),
+                      ],
                     ),
-                    IconButton(
-                      tooltip: 'Закрыть',
-                      onPressed: () => Navigator.of(ctx).pop(),
-                      icon: const Icon(Icons.close, size: 18),
+                  ),
+                  Expanded(
+                    child: _buildEditorPanel(
+                      batchInfo: batchInfo,
+                      hiddenSelectedCount: hiddenSelectedCount,
+                      height: height,
+                      onHeightChanged: (_) {},
+                      inSheet: true,
                     ),
-                  ],
-                ),
+                  ),
+                ],
               ),
-              Expanded(
-                child: _buildEditorPanel(
-                  batchInfo: batchInfo,
-                  hiddenSelectedCount: hiddenSelectedCount,
-                  height: height,
-                  onHeightChanged: (_) {},
-                  inSheet: true,
-                ),
-              ),
-            ],
+            ),
           ),
-        ),
-      ),
     );
   }
 
@@ -3569,7 +3634,10 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
                     ),
                     child:
                         isVideo
-                            ? VideoPlayerWidget(videoPath: path, hasAudio: false)
+                            ? VideoPlayerWidget(
+                              videoPath: path,
+                              hasAudio: false,
+                            )
                             : Image.file(
                               File(path),
                               fit: BoxFit.contain,
@@ -3577,7 +3645,9 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
                                   (_, __, ___) => Center(
                                     child: Text(
                                       'Файл недоступен',
-                                      style: TextStyle(color: palette.textMuted),
+                                      style: TextStyle(
+                                        color: palette.textMuted,
+                                      ),
                                     ),
                                   ),
                             ),
@@ -3601,23 +3671,42 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     final index = allPaths.indexOf(path);
     final action = await showDialog<String>(
       context: context,
-      builder: (ctx) => SimpleDialog(
-        title: Text(path.split(Platform.pathSeparator).last),
-        children: [
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(ctx).pop('preview'),
-            child: const Text('Открыть полностью'),
+      builder:
+          (ctx) => SimpleDialog(
+            title: Text(path.split(Platform.pathSeparator).last),
+            children: [
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(ctx).pop('preview'),
+                child: const Text('Открыть полностью'),
+              ),
+              SimpleDialogOption(
+                onPressed: () => Navigator.of(ctx).pop('toggle'),
+                child: Text(
+                  _selectedPaths.contains(path)
+                      ? 'Снять выделение с файла'
+                      : 'Выделить файл',
+                ),
+              ),
+              if (existing != null) ...[
+                SimpleDialogOption(
+                  onPressed: () => Navigator.of(ctx).pop('rename'),
+                  child: const Text('Переименовать'),
+                ),
+                SimpleDialogOption(
+                  onPressed: () => Navigator.of(ctx).pop('duplicate'),
+                  child: const Text('Дублировать'),
+                ),
+                SimpleDialogOption(
+                  onPressed: () => Navigator.of(ctx).pop('move'),
+                  child: const Text('Переместить'),
+                ),
+                SimpleDialogOption(
+                  onPressed: () => Navigator.of(ctx).pop('trash'),
+                  child: const Text('В корзину'),
+                ),
+              ],
+            ],
           ),
-          SimpleDialogOption(
-            onPressed: () => Navigator.of(ctx).pop('toggle'),
-            child: Text(
-              _selectedPaths.contains(path)
-                  ? 'Снять выделение с файла'
-                  : 'Выделить файл',
-            ),
-          ),
-        ],
-      ),
     );
     if (!mounted || action == null) return;
     if (action == 'preview') {
@@ -3635,6 +3724,64 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
           local: local,
         );
       }
+    } else if (existing != null) {
+      await _runFileOperation(action, existing);
+    }
+  }
+
+  List<AppFile> _filesForOperation(AppFile file) {
+    if (!_selectedPaths.contains(file.path)) return [file];
+    final catalog =
+        ref.read(allCatalogFilesProvider).value ?? const <AppFile>[];
+    final selected = [
+      for (final item in catalog)
+        if (_selectedPaths.contains(item.path)) item,
+    ];
+    return selected.isEmpty ? [file] : selected;
+  }
+
+  Future<void> _runFileOperation(String action, AppFile file) async {
+    final commands = FileOperationCommands();
+    final files = _filesForOperation(file);
+    final FileOpOutcome? outcome;
+    switch (action) {
+      case 'rename':
+        outcome = await commands.rename(context, files);
+      case 'duplicate':
+        outcome = await commands.duplicate(files);
+      case 'move':
+        if (!context.mounted) return;
+        outcome = await commands.move(context, files);
+      case 'trash':
+        if (!context.mounted) return;
+        outcome = await commands.trash(context, files);
+      default:
+        return;
+    }
+    if (!mounted || outcome == null) return;
+    final result = outcome;
+    setState(() {
+      result.removedPaths.forEach(_selectedPaths.remove);
+      for (final change in result.pathChanges.entries) {
+        if (_selectedPaths.remove(change.key)) {
+          _selectedPaths.add(change.value);
+        }
+        final selected = _selectedExistingFile;
+        if (selected != null && selected.path == change.key) {
+          _selectedExistingFile = selected.copyWith(
+            path: change.value,
+            filename: change.value.split(Platform.pathSeparator).last,
+          );
+        }
+      }
+    });
+    _syncGridSelectionToProvider();
+    await ref.read(filesProvider.notifier).reload();
+    if (!mounted) return;
+    if (result.isError) {
+      _showError(result.message);
+    } else {
+      _showSuccess(result.message);
     }
   }
 

@@ -426,7 +426,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }) {
     final colorScheme = Theme.of(context).colorScheme;
     final tagFilters =
-        ref.watch(settingsProvider).value?.stockTagFilters[stockKey] ?? {};
+        ref.watch(settingsProvider).value?.acceptedTags(stockKey) ??
+        const <String>{};
 
     // Helper chips for AI and Editorial
     final tagOptions = [
@@ -470,12 +471,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
           // Upload tag routing
           const Text(
-            'Upload routing (by tags)',
+            'Принимает файлы с метками',
             style: TextStyle(fontWeight: FontWeight.w600),
           ),
           const SizedBox(height: 4),
           Text(
-            'If no tags are selected, all files are accepted. Otherwise only files with matching tags are uploaded.',
+            'Обычные файлы без меток отправляются на все стоки. '
+            'Файл с меткой Editorial или AI попадёт сюда, только если '
+            'эта метка включена.',
             style: TextStyle(
               fontSize: 12,
               color: colorScheme.onSurface.withValues(alpha: 0.6),
