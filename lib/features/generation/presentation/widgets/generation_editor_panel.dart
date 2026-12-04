@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/constants/app_constants.dart';
@@ -349,7 +350,8 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
       }
     }
     if (!_descriptionTouched) {
-      final common = info.descriptionMixed ? '' : (info.descriptionCommon ?? '');
+      final common =
+          info.descriptionMixed ? '' : (info.descriptionCommon ?? '');
       if (_multiDescriptionController.text != common) {
         _multiDescriptionController.text = common;
       }
@@ -620,13 +622,14 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
           style: const TextStyle(fontSize: 13),
           decoration: InputDecoration(
             hintText: hint,
-            suffixIcon: value.text.isEmpty
-                ? null
-                : IconButton(
-                    tooltip: 'Очистить поле',
-                    onPressed: onClear,
-                    icon: const Icon(Icons.backspace_outlined, size: 15),
-                  ),
+            suffixIcon:
+                value.text.isEmpty
+                    ? null
+                    : IconButton(
+                      tooltip: 'Очистить поле',
+                      onPressed: onClear,
+                      icon: const Icon(Icons.backspace_outlined, size: 15),
+                    ),
           ),
           onChanged: onChanged,
         );
@@ -654,23 +657,26 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
           maxLines: maxLines,
           style: const TextStyle(fontSize: 13),
           decoration: InputDecoration(
-            hintText: untouched && mixed
-                ? 'Разные значения'
-                : (untouched && (mixedValue ?? '').isNotEmpty
-                    ? mixedValue
-                    : hint),
+            hintText:
+                untouched && mixed
+                    ? 'Разные значения'
+                    : (untouched && (mixedValue ?? '').isNotEmpty
+                        ? mixedValue
+                        : hint),
             hintStyle: TextStyle(
               fontSize: 13,
-              fontStyle: untouched && mixed ? FontStyle.italic : FontStyle.normal,
+              fontStyle:
+                  untouched && mixed ? FontStyle.italic : FontStyle.normal,
               color: mixed ? palette.warning : palette.textMuted,
             ),
-            suffixIcon: value.text.isNotEmpty || !untouched
-                ? IconButton(
-                    tooltip: 'Очистить у выбранных файлов',
-                    onPressed: onClear,
-                    icon: const Icon(Icons.backspace_outlined, size: 15),
-                  )
-                : null,
+            suffixIcon:
+                value.text.isNotEmpty || !untouched
+                    ? IconButton(
+                      tooltip: 'Очистить у выбранных файлов',
+                      onPressed: onClear,
+                      icon: const Icon(Icons.backspace_outlined, size: 15),
+                    )
+                    : null,
           ),
           onChanged: (_) {
             onTouched();
@@ -682,10 +688,12 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
   }
 
   bool _isFieldTouched(TextEditingController controller) {
-    return controller == _multiTitleController ? _titleTouched : _descriptionTouched;
+    return controller == _multiTitleController
+        ? _titleTouched
+        : _descriptionTouched;
   }
 
-  // ─── Средняя колонка: ключи и Editorial ───────────────────────────────────
+  // ─── Средняя колонка: ключи и тип контента ───────────────────────────────
 
   Widget _keywordsColumn(AppPalette palette) {
     return Column(
@@ -705,7 +713,18 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
         else
           _batchKeywordsField(palette),
         const SizedBox(height: AppSpacing.lg),
-        _sectionTitle(palette, 'Editorial'),
+        _sectionTitle(palette, contentTypeGroupTitle, header: true),
+        if (_isSingle) ...[
+          const SizedBox(height: AppSpacing.xs),
+          Text(
+            aiProvenanceCaption,
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.35,
+              color: palette.textMuted,
+            ),
+          ),
+        ],
         const SizedBox(height: AppSpacing.sm),
         if (_isSingle)
           GenerationEditorialSection(
@@ -724,13 +743,30 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
     );
   }
 
-  Widget _sectionTitle(AppPalette palette, String text) {
-    return Text(
+  Widget _sectionTitle(AppPalette palette, String text, {bool header = false}) {
+    final title = Text(
       text,
       style: TextStyle(
         fontSize: 12,
         fontWeight: FontWeight.w600,
         color: palette.textMuted,
+      ),
+    );
+    if (!header) return title;
+    return Semantics(header: true, child: title);
+  }
+
+  Widget _controlLabel(AppPalette palette, String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 12,
+          height: 1.35,
+          fontWeight: FontWeight.w600,
+          color: palette.text,
+        ),
       ),
     );
   }
@@ -740,9 +776,10 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
       final isActive = _keywordsMode == mode;
       return Expanded(
         child: AppTooltip(
-          message: mode == KeywordsApplyMode.add
-              ? 'Безопасный режим: новые ключи добавляются к индивидуальным'
-              : 'Полная замена ключей у выбранных файлов',
+          message:
+              mode == KeywordsApplyMode.add
+                  ? 'Безопасный режим: новые ключи добавляются к индивидуальным'
+                  : 'Полная замена ключей у выбранных файлов',
           child: SingleClickArea(
             onTap: () {
               setState(() {
@@ -782,13 +819,19 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
         borderRadius: BorderRadius.circular(AppRadius.control),
         border: Border.all(color: palette.border),
       ),
-      child: Row(children: [item(KeywordsApplyMode.add), item(KeywordsApplyMode.replace)]),
+      child: Row(
+        children: [
+          item(KeywordsApplyMode.add),
+          item(KeywordsApplyMode.replace),
+        ],
+      ),
     );
   }
 
   Widget _batchKeywordsField(AppPalette palette) {
     final info = widget.batchInfo;
-    final showCommon = !info.keywordsMixed && _keywordsMode == KeywordsApplyMode.add;
+    final showCommon =
+        !info.keywordsMixed && _keywordsMode == KeywordsApplyMode.add;
     final chips = <Widget>[];
     if (showCommon) {
       for (final keyword in info.keywordsCommon) {
@@ -861,9 +904,7 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
             Wrap(
               spacing: AppSpacing.xs,
               runSpacing: AppSpacing.xs,
-              children: [
-                for (final chip in chips) chip,
-              ],
+              children: [for (final chip in chips) chip],
             ),
             const SizedBox(height: AppSpacing.xs),
           ],
@@ -889,14 +930,17 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
                   _addKeyword(parts[i]);
                 }
                 _multiKeywordInputController.text = parts.last;
-                _multiKeywordInputController.selection =
-                    TextSelection.fromPosition(
-                      TextPosition(offset: _multiKeywordInputController.text.length),
-                    );
+                _multiKeywordInputController
+                    .selection = TextSelection.fromPosition(
+                  TextPosition(
+                    offset: _multiKeywordInputController.text.length,
+                  ),
+                );
               }
             },
           ),
-          if (_keywordsMode == KeywordsApplyMode.replace && _keywordsToAdd.isEmpty)
+          if (_keywordsMode == KeywordsApplyMode.replace &&
+              _keywordsToAdd.isEmpty)
             Text(
               'Пустой список заменит ключи выбранных файлов',
               style: TextStyle(fontSize: 11, color: palette.warning),
@@ -935,10 +979,11 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
             (file.editorialCountry?.isNotEmpty ?? false))
           '${file.editorialCity ?? ''}|${file.editorialCountry ?? ''}',
     };
-    final knownLocations = <String>{
-      ...savedLocations,
-      ...catalogLocations,
-    }.where((entry) => entry != '|').toList();
+    final knownLocations =
+        <String>{
+          ...savedLocations,
+          ...catalogLocations,
+        }.where((entry) => entry != '|').toList();
 
     final cities =
         knownLocations
@@ -959,16 +1004,17 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
     // иначе их нельзя ни увидеть, ни изменить без смены tri-state.
     final hasEditorial = info.editorialCommon || info.editorialMixed;
     final locationAvailable =
-        _editorialMode == true ||
-        (_editorialMode == null && hasEditorial);
+        _editorialMode == true || (_editorialMode == null && hasEditorial);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _controlLabel(palette, editorialContentLabel),
         _triStateRow(
           palette,
+          choiceId: 'editorial',
+          semanticsGroup: editorialSemanticsLabel,
           value: _editorialMode,
           mixed: info.editorialMixed,
-          common: info.editorialCommon,
           onChange: (value) {
             setState(() => _editorialMode = value);
             _emitDraft();
@@ -1003,20 +1049,28 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
                     }
                     _emitDraft();
                   },
-                  itemBuilder: (context) => [
-                    for (final loc in knownLocations)
-                      PopupMenuItem(
-                        value: loc,
-                        child: Text(
-                          loc.split('|').where((s) => s.isNotEmpty).join(', '),
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                  ],
+                  itemBuilder:
+                      (context) => [
+                        for (final loc in knownLocations)
+                          PopupMenuItem(
+                            value: loc,
+                            child: Text(
+                              loc
+                                  .split('|')
+                                  .where((s) => s.isNotEmpty)
+                                  .join(', '),
+                              style: const TextStyle(fontSize: 12),
+                            ),
+                          ),
+                      ],
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.place_outlined, size: 14, color: palette.primary),
+                      Icon(
+                        Icons.place_outlined,
+                        size: 14,
+                        color: palette.primary,
+                      ),
                       const SizedBox(width: AppSpacing.xs),
                       Text(
                         'Выбрать место…',
@@ -1026,7 +1080,11 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
                           color: palette.primary,
                         ),
                       ),
-                      Icon(Icons.arrow_drop_down, size: 14, color: palette.primary),
+                      Icon(
+                        Icons.arrow_drop_down,
+                        size: 14,
+                        color: palette.primary,
+                      ),
                     ],
                   ),
                 ),
@@ -1117,13 +1175,16 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
           ),
         ],
         const SizedBox(height: AppSpacing.md),
-        _sectionTitle(palette, 'AI-тег'),
-        const SizedBox(height: AppSpacing.sm),
+        AppTooltip(
+          message: aiProvenanceTooltip,
+          child: _controlLabel(palette, aiProvenanceLabel),
+        ),
         _triStateRow(
           palette,
+          choiceId: 'ai',
+          semanticsGroup: aiProvenanceSemanticsLabel,
           value: _aiMode,
           mixed: info.aiMixed,
-          common: info.aiCommon,
           onChange: (value) {
             setState(() => _aiMode = value);
             _emitDraft();
@@ -1171,9 +1232,7 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
                 hintStyle: TextStyle(
                   fontSize: 12,
                   fontStyle:
-                      !touched && mixed
-                          ? FontStyle.italic
-                          : FontStyle.normal,
+                      !touched && mixed ? FontStyle.italic : FontStyle.normal,
                   color: mixed ? palette.warning : palette.textMuted,
                 ),
                 isDense: true,
@@ -1188,10 +1247,7 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
                         IconButton(
                           tooltip: 'Очистить у выбранных файлов',
                           onPressed: onClear,
-                          icon: const Icon(
-                            Icons.backspace_outlined,
-                            size: 14,
-                          ),
+                          icon: const Icon(Icons.backspace_outlined, size: 14),
                           padding: EdgeInsets.zero,
                           constraints: const BoxConstraints(
                             minWidth: 24,
@@ -1210,17 +1266,18 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
                             onTouched();
                             _emitDraft();
                           },
-                          itemBuilder: (context) => [
-                            for (final opt in options)
-                              PopupMenuItem(
-                                value: opt,
-                                height: 32,
-                                child: Text(
-                                  opt,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                              ),
-                          ],
+                          itemBuilder:
+                              (context) => [
+                                for (final opt in options)
+                                  PopupMenuItem(
+                                    value: opt,
+                                    height: 32,
+                                    child: Text(
+                                      opt,
+                                      style: const TextStyle(fontSize: 12),
+                                    ),
+                                  ),
+                              ],
                         ),
                     ],
                   );
@@ -1246,37 +1303,25 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
   }
 
   /// Три состояния для полей, которые не должны затрагиваться по умолчанию.
+  /// Общее значение файлов не подставляется в выбор: строка остаётся на
+  /// «Не менять», пока его не переключат явно.
   Widget _triStateRow(
     AppPalette palette, {
+    required String choiceId,
+    required String semanticsGroup,
     required bool? value,
     required bool mixed,
-    required bool common,
     required ValueChanged<bool?> onChange,
   }) {
     Widget item(String label, bool? itemValue) {
-      final isActive = value == itemValue;
+      final suffix = itemValue == null ? 'keep' : '$itemValue';
       return Expanded(
-        child: SingleClickArea(
-          onTap: () => onChange(itemValue),
-          child: Container(
-            height: 28,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: isActive ? palette.selectionSurface : Colors.transparent,
-              borderRadius: BorderRadius.circular(AppRadius.chip),
-              border: Border.all(
-                color: isActive ? palette.selection : Colors.transparent,
-              ),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: isActive ? FontWeight.w600 : FontWeight.w500,
-                color: isActive ? palette.text : palette.textMuted,
-              ),
-            ),
-          ),
+        child: _TriStateChoice(
+          key: ValueKey('$choiceId-$suffix'),
+          label: label,
+          semanticsLabel: '$semanticsGroup: $label',
+          selected: value == itemValue,
+          onSelected: () => onChange(itemValue),
         ),
       );
     }
@@ -1305,9 +1350,10 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
     final count = widget.selectedPaths.length;
     final busy = widget.isBusy || widget.isSaving;
     final request = _isBatch ? _buildRequest() : null;
-    final canApply = _isSingle
-        ? widget.metadataDirty && !busy
-        : (request?.hasChanges ?? false) && !busy;
+    final canApply =
+        _isSingle
+            ? widget.metadataDirty && !busy
+            : (request?.hasChanges ?? false) && !busy;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1319,27 +1365,33 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
         const SizedBox(height: AppSpacing.sm),
         ValueListenableBuilder<TextEditingValue>(
           valueListenable: widget.aiHintController,
-          builder: (context, value, _) => TextField(
-            controller: widget.aiHintController,
-            maxLines: 2,
-            minLines: 1,
-            // Длиннее 150 символов подсказка в запрос не попадёт.
-            maxLength: 150,
-            style: const TextStyle(fontSize: 13),
-            decoration: InputDecoration(
-              hintText: _isSingle
-                  ? 'Подсказка для AI: событие, место, бренд…'
-                  : 'Подсказка для AI ко всем $count файлам: событие, место…',
-              counterText: '',
-              suffixIcon: value.text.isEmpty
-                  ? null
-                  : IconButton(
-                      tooltip: 'Очистить подсказку',
-                      onPressed: widget.aiHintController.clear,
-                      icon: const Icon(Icons.backspace_outlined, size: 15),
-                    ),
-            ),
-          ),
+          builder:
+              (context, value, _) => TextField(
+                controller: widget.aiHintController,
+                maxLines: 2,
+                minLines: 1,
+                // Длиннее 150 символов подсказка в запрос не попадёт.
+                maxLength: 150,
+                style: const TextStyle(fontSize: 13),
+                decoration: InputDecoration(
+                  hintText:
+                      _isSingle
+                          ? 'Подсказка для AI: событие, место, бренд…'
+                          : 'Подсказка для AI ко всем $count файлам: событие, место…',
+                  counterText: '',
+                  suffixIcon:
+                      value.text.isEmpty
+                          ? null
+                          : IconButton(
+                            tooltip: 'Очистить подсказку',
+                            onPressed: widget.aiHintController.clear,
+                            icon: const Icon(
+                              Icons.backspace_outlined,
+                              size: 15,
+                            ),
+                          ),
+                ),
+              ),
         ),
         const SizedBox(height: AppSpacing.sm),
         Row(
@@ -1349,15 +1401,16 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
                 palette,
                 icon: Icons.auto_awesome,
                 label: 'AI метаданные',
-                onTap: busy
-                    ? null
-                    : () {
-                        if (count > 1) {
-                          widget.onGenerateBatchAI();
-                        } else {
-                          widget.onGenerateAI();
-                        }
-                      },
+                onTap:
+                    busy
+                        ? null
+                        : () {
+                          if (count > 1) {
+                            widget.onGenerateBatchAI();
+                          } else {
+                            widget.onGenerateAI();
+                          }
+                        },
               ),
             ),
             const SizedBox(width: AppSpacing.sm),
@@ -1398,18 +1451,15 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
         _buildSummary(palette),
         const SizedBox(height: AppSpacing.sm),
         FilledButton(
-          onPressed: canApply
-              ? (_isSingle ? widget.onSaveSingle : _applyBatch)
-              : null,
-          style: FilledButton.styleFrom(
-            minimumSize: const Size.fromHeight(40),
-          ),
+          onPressed:
+              canApply ? (_isSingle ? widget.onSaveSingle : _applyBatch) : null,
+          style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(40)),
           child: Text(
             _isSingle
                 ? 'Сохранить изменения'
                 : busy
-                    ? 'Применение…'
-                    : 'Применить к $count файлам',
+                ? 'Применение…'
+                : 'Применить к $count файлам',
           ),
         ),
         const SizedBox(height: AppSpacing.xs),
@@ -1456,7 +1506,9 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
       } else {
         final parts = <String>[];
         if (request.titleTouched) {
-          parts.add(request.title.isEmpty ? 'заголовок: очистить' : 'заголовок');
+          parts.add(
+            request.title.isEmpty ? 'заголовок: очистить' : 'заголовок',
+          );
         }
         if (request.descriptionTouched) {
           parts.add(
@@ -1474,7 +1526,9 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
         }
         if (request.editorial != null) {
           parts.add(
-            request.editorial! ? 'Editorial: включить' : 'Editorial: выключить',
+            request.editorial!
+                ? '$editorialContentLabel: включить'
+                : '$editorialContentLabel: выключить',
           );
         }
         if (request.cityTouched || request.countryTouched) {
@@ -1484,7 +1538,11 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
           parts.add('дата съёмки');
         }
         if (request.aiTag != null) {
-          parts.add(request.aiTag! ? 'AI-тег: включить' : 'AI-тег: выключить');
+          parts.add(
+            request.aiTag!
+                ? '$aiProvenanceLabel: включить'
+                : '$aiProvenanceLabel: выключить',
+          );
         }
         summary = parts.join(' · ');
       }
@@ -1675,9 +1733,10 @@ class _KeywordsChipsFieldState extends State<_KeywordsChipsField> {
               decoration: InputDecoration(
                 isDense: true,
                 border: InputBorder.none,
-                hintText: _keywords.isEmpty
-                    ? 'Введите ключи через запятую'
-                    : 'Добавить…',
+                hintText:
+                    _keywords.isEmpty
+                        ? 'Введите ключи через запятую'
+                        : 'Добавить…',
                 hintStyle: TextStyle(fontSize: 12, color: palette.textMuted),
               ),
               onSubmitted: (value) {
@@ -1728,10 +1787,7 @@ class _RemovableChip extends StatelessWidget {
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(
-            label,
-            style: TextStyle(fontSize: 12, color: palette.text),
-          ),
+          Text(label, style: TextStyle(fontSize: 12, color: palette.text)),
           const SizedBox(width: AppSpacing.xs),
           AppTooltip(
             message: tooltip,
@@ -1756,4 +1812,120 @@ List<String> _parseKeywords(String value) {
       .map((part) => part.trim())
       .where((part) => part.isNotEmpty)
       .toList();
+}
+
+const _choiceShortcuts = <ShortcutActivator, Intent>{
+  SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+  SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
+  SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+};
+
+/// Сегмент tri-state. Выбранный пункт отмечен галочкой, не только заливкой.
+class _TriStateChoice extends StatefulWidget {
+  final String label;
+  final String semanticsLabel;
+  final bool selected;
+  final VoidCallback onSelected;
+
+  const _TriStateChoice({
+    super.key,
+    required this.label,
+    required this.semanticsLabel,
+    required this.selected,
+    required this.onSelected,
+  });
+
+  @override
+  State<_TriStateChoice> createState() => _TriStateChoiceState();
+}
+
+class _TriStateChoiceState extends State<_TriStateChoice> {
+  bool _focused = false;
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final fill =
+        widget.selected
+            ? palette.selectionSurface
+            : (_hovered ? palette.surfaceHover : Colors.transparent);
+    final borderColor =
+        _focused
+            ? palette.text
+            : (widget.selected ? palette.selection : Colors.transparent);
+
+    return FocusableActionDetector(
+      shortcuts: _choiceShortcuts,
+      actions: <Type, Action<Intent>>{
+        ActivateIntent: CallbackAction<ActivateIntent>(
+          onInvoke: (_) {
+            widget.onSelected();
+            return null;
+          },
+        ),
+      },
+      includeFocusSemantics: false,
+      onShowFocusHighlight: (value) {
+        if (_focused == value) return;
+        setState(() => _focused = value);
+      },
+      onShowHoverHighlight: (value) {
+        if (_hovered == value) return;
+        setState(() => _hovered = value);
+      },
+      mouseCursor: SystemMouseCursors.click,
+      child: Semantics(
+        container: true,
+        button: true,
+        focusable: true,
+        focused: _focused,
+        selected: widget.selected,
+        inMutuallyExclusiveGroup: true,
+        label: widget.semanticsLabel,
+        onTap: widget.onSelected,
+        excludeSemantics: true,
+        child: SingleClickArea(
+          onTap: widget.onSelected,
+          child: SizedBox.expand(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: fill,
+                borderRadius: BorderRadius.circular(AppRadius.chip),
+                border: Border.all(color: borderColor, width: AppStroke.focus),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 18),
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight:
+                            widget.selected ? FontWeight.w600 : FontWeight.w500,
+                        color: palette.text,
+                      ),
+                    ),
+                  ),
+                  if (widget.selected)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 4),
+                        child: Icon(Icons.check, size: 14, color: palette.text),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

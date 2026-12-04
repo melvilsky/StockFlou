@@ -20,7 +20,7 @@ extension ScopeStatusSegmentX on ScopeStatusSegment {
       case ScopeStatusSegment.newFiles:
         return 'Новые';
       case ScopeStatusSegment.readyToUpload:
-        return 'Готово';
+        return 'К загрузке';
     }
   }
 
@@ -191,9 +191,12 @@ class GenerationScopeBar extends StatelessWidget {
   Widget _buildBreadcrumb(AppPalette palette) {
     final label = breadcrumb.isEmpty ? 'Без области' : breadcrumb.last;
     return AppTooltip(
-      message: breadcrumbTooltip.isEmpty
-          ? (breadcrumb.isEmpty ? 'Выберите область в верхней панели' : breadcrumb.join(' / '))
-          : breadcrumbTooltip,
+      message:
+          breadcrumbTooltip.isEmpty
+              ? (breadcrumb.isEmpty
+                  ? 'Выберите область в верхней панели'
+                  : breadcrumb.join(' / '))
+              : breadcrumbTooltip,
       child: Row(
         mainAxisSize: MainAxisSize.max,
         children: [
@@ -242,6 +245,7 @@ class GenerationScopeBar extends StatelessWidget {
       child: Semantics(
         button: true,
         selected: isActive,
+        excludeSemantics: true,
         label: '${value.label}, файлов: ${_countFor(value)}',
         child: SingleClickArea(
           onTap: () => onSegmentChanged(value),
@@ -428,9 +432,10 @@ class GenerationScopeBar extends StatelessWidget {
                           ? Icons.radio_button_checked
                           : Icons.radio_button_unchecked,
                       size: 16,
-                      color: mode == sortMode
-                          ? palette.selection
-                          : palette.textMuted,
+                      color:
+                          mode == sortMode
+                              ? palette.selection
+                              : palette.textMuted,
                     ),
                     const SizedBox(width: AppSpacing.sm),
                     Text('Сортировка: ${mode.label}'),
@@ -464,8 +469,7 @@ class GenerationScopeBar extends StatelessWidget {
   }
 
   Widget _filtersButton(AppPalette palette) {
-    final active =
-        filterType != 'all' || activeTagFilters.isNotEmpty;
+    final active = filterType != 'all' || activeTagFilters.isNotEmpty;
     return AppTooltip(
       message: 'Дополнительные фильтры',
       child: PopupMenuButton<String>(

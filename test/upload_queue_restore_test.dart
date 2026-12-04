@@ -63,6 +63,59 @@ void main() {
       'fresh',
     );
   });
+
+  test('повторный перенос двигает очередь и оставляет историю', () {
+    UploadJob sample(String id, UploadJobStatus status, String path) =>
+        UploadJob(
+          id: id,
+          fileId: 'f',
+          filePath: path,
+          filename: path.split('/').last,
+          stockKey: 'adobe',
+          protocol: UploadProtocol.sftp,
+          status: status,
+          createdAt: 1,
+          updatedAt: 1,
+        );
+    final original = '/old/sunset.jpg';
+    final first = relocateQueuedJobs(
+      [
+        sample('pending', UploadJobStatus.pending, original),
+        sample('paused', UploadJobStatus.paused, original),
+        sample('uploading', UploadJobStatus.uploading, original),
+        sample('success', UploadJobStatus.success, original),
+        sample('error', UploadJobStatus.error, original),
+        sample('cancelled', UploadJobStatus.cancelled, original),
+        sample('other', UploadJobStatus.pending, '/keep/a.jpg'),
+      ],
+      {original: '/mid/sunset copy.jpg'},
+      updatedAt: 9,
+    );
+    expect(first[0].filePath, '/mid/sunset copy.jpg');
+    expect(first[0].filename, 'sunset copy.jpg');
+    expect(first[0].updatedAt, 9);
+    expect(first[1].filePath, '/mid/sunset copy.jpg');
+    expect(first[2].filePath, original);
+    expect(first[3].filePath, original);
+    expect(first[3].filename, 'sunset.jpg');
+    expect(first[4].filePath, original);
+    expect(first[5].filePath, original);
+    expect(first[6].filePath, '/keep/a.jpg');
+
+    final second = relocateQueuedJobs(
+      first,
+      {'/mid/sunset copy.jpg': '/new/album.jpg'},
+      updatedAt: 10,
+    );
+    expect(second[0].filePath, '/new/album.jpg');
+    expect(second[0].filename, 'album.jpg');
+    expect(second[1].filePath, '/new/album.jpg');
+    expect(second[2].filePath, original);
+    expect(second[3].filePath, original);
+    expect(second[4].filePath, original);
+    expect(second[5].filePath, original);
+    expect(identical(relocateQueuedJobs(second, {'/missing': '/x'}), second), isTrue);
+  });
 }
 
 extension on UploadJob {

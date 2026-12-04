@@ -9,8 +9,10 @@ import '../data/file_operations_journal.dart';
 import '../domain/file_operation_plan.dart';
 import '../domain/trash_exceptions.dart';
 import '../services/file_transfer_service.dart';
+import '../services/relink_service.dart';
 import '../services/rename_service.dart';
 import '../services/trash_service.dart';
+import 'relink_dialog.dart';
 import 'rename_dialog.dart';
 
 class FileOpOutcome {
@@ -28,22 +30,29 @@ class FileOpOutcome {
 }
 
 class FileOperationCommands {
-  FileOperationCommands({DatabaseHelper? database})
-    : helper = database ?? DatabaseHelper.instance {
-    final locks = FileLockManager(readUploadJobs: helper.getUploadJobs);
-    _rename = RenameService(helper, locks);
+  FileOperationCommands({
+    DatabaseHelper? database,
+    Future<String?> Function()? pickRelinkFile,
+  }) : helper = database ?? DatabaseHelper.instance,
+       _pickRelinkFile = pickRelinkFile {
+    _locks = FileLockManager(readUploadJobs: helper.getUploadJobs);
+    _rename = RenameService(helper, _locks);
     _transfer = FileTransferService(
       helper,
       FileOperationsJournal(helper),
-      locks,
+      _locks,
     );
-    _trash = TrashService(helper, locks);
+    _trash = TrashService(helper, _locks);
+    _relink = RelinkService(helper, _locks);
   }
 
   final DatabaseHelper helper;
+  final Future<String?> Function()? _pickRelinkFile;
+  late final FileLockManager _locks;
   late final RenameService _rename;
   late final FileTransferService _transfer;
   late final TrashService _trash;
+  late final RelinkService _relink;
 
   Future<FileOpOutcome?> rename(
     BuildContext context,
@@ -117,6 +126,41 @@ class FileOperationCommands {
       success: (count) => 'Перемещено: $count',
       failure: 'Не удалось переместить',
     );
+  }
+
+  Future<FileOpOutcome?> relink(BuildContext context, AppFile file) async {
+    try {
+      final decision = await _locks.canOperateOnFile(file.path);
+      if (!decision.allowed) throw FileOperationBlocked(decision.message);
+      while (context.mounted) {
+        final picked =
+            _pickRelinkFile != null
+                ? await _pickRelinkFile()
+                : (await openFile(confirmButtonText: 'Выбрать'))?.path;
+        if (picked == null || !context.mounted) return null;
+        final comparison = await _relink.inspect(
+          file: file,
+          candidatePath: picked,
+        );
+        if (!context.mounted) return null;
+        final choice = await showRelinkDialog(context, comparison);
+        if (choice == RelinkDialogChoice.pickAnother) continue;
+        if (choice != RelinkDialogChoice.confirm || !comparison.matches) {
+          return null;
+        }
+        if (!context.mounted) return null;
+        final target = await _relink.apply(file, comparison);
+        return FileOpOutcome(
+          message: 'Связь восстановлена',
+          isError: false,
+          pathChanges: {file.path: target},
+          removedPaths: const {},
+        );
+      }
+      return null;
+    } catch (error) {
+      return _failed('Не удалось указать расположение', error);
+    }
   }
 
   Future<FileOpOutcome?> trash(
@@ -217,6 +261,8 @@ class FileOperationCommands {
     final text =
         error is FileOperationBlocked || error is TrashUnavailableException
             ? error.toString()
+            : error is StateError && error.message != null
+            ? '$action: ${error.message}'
             : '$action: $error';
     return FileOpOutcome(
       message: text,

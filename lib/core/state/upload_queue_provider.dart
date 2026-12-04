@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../../features/generation/domain/metadata_generation_operation.dart';
@@ -68,6 +69,40 @@ List<UploadJob> cancelSupersededPending(List<UploadJob> jobs) {
   ];
 }
 
+/// Переносит ожидающие и приостановленные задания на новый путь.
+/// Идущие, успешные, ошибочные и отменённые остаются как история.
+/// Возвращает тот же список, если менять нечего.
+List<UploadJob> relocateQueuedJobs(
+  List<UploadJob> jobs,
+  Map<String, String> pathChanges, {
+  int? updatedAt,
+}) {
+  if (pathChanges.isEmpty) return jobs;
+  final now = updatedAt ?? DateTime.now().millisecondsSinceEpoch;
+  var changed = false;
+  final next = <UploadJob>[];
+  for (final job in jobs) {
+    final target = pathChanges[job.filePath];
+    final movable =
+        target != null &&
+        (job.status == UploadJobStatus.pending ||
+            job.status == UploadJobStatus.paused);
+    if (!movable) {
+      next.add(job);
+      continue;
+    }
+    changed = true;
+    next.add(
+      job.copyWith(
+        filePath: target,
+        filename: p.basename(target),
+        updatedAt: now,
+      ),
+    );
+  }
+  return changed ? next : jobs;
+}
+
 /// Ошибки, после которых файл так и не попал на сток: без более нового
 /// задания в очереди и без более новой успешной загрузки.
 List<UploadJob> unresolvedErrors(List<UploadJob> jobs) {
@@ -95,6 +130,16 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
       }
     }
     return restored;
+  }
+
+  /// Подхватывает пути, которые каталог уже записал в базу.
+  /// Повторно в базу не пишет: история и идущая передача не трогаются.
+  void noteRelocatedPaths(Map<String, String> pathChanges) {
+    final current = state.value;
+    if (current == null || pathChanges.isEmpty) return;
+    final next = relocateQueuedJobs(current, pathChanges);
+    if (identical(next, current)) return;
+    state = AsyncData(next);
   }
 
   /// Ставит файлы в очередь на [stockKey] и запускает загрузку.

@@ -35,6 +35,60 @@ void main() {
 
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets('Путь из системного выбора macOS не дублирует файл в сетке', (
+    tester,
+  ) async {
+    final workspace = Directory('/tmp').createTempSync('sf_grid_path_alias_');
+    addTearDown(() => workspace.deleteSync(recursive: true));
+    final local = File('${workspace.path}/relocated.png');
+    File('assets/app_icon.png').copySync(local.path);
+    final files = AcceptanceFilesNotifier([]);
+    final container = ProviderContainer(
+      overrides: [
+        workspacesProvider.overrideWith(
+          () => AcceptanceWorkspacesNotifier([
+            WorkspaceEntry(path: workspace.path),
+          ]),
+        ),
+        searchSettingsStorageProvider.overrideWithValue(
+          InMemorySearchSettingsStorage(),
+        ),
+        filesProvider.overrideWith(() => files),
+        allCatalogFilesProvider.overrideWith(
+          (ref) => ref.watch(filesProvider.future),
+        ),
+        settingsProvider.overrideWith(
+          () => SettingsNotifier()..state = AsyncData(SettingsState(apiKey: 'key')),
+        ),
+      ],
+    );
+    addTearDown(container.dispose);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: Scaffold(body: GenerationScreen())),
+      ),
+    );
+    container.read(organizationSearchSettingsProvider.notifier).setScope(
+      SearchScope.folder(folderPath: workspace.path),
+    );
+    await pumpWithRealIo(tester);
+    expect(find.text('relocated.png'), findsOneWidget);
+
+    await files.addFile(
+      AppFile(
+        id: 'moved',
+        path: '/private${local.path}',
+        filename: 'relocated.png',
+        workflowStatus: WorkflowStatus.metadataReady,
+        createdAt: 1,
+      ),
+    );
+    await pumpWithRealIo(tester);
+    expect(find.text('relocated.png'), findsOneWidget);
+    expect(find.text('Метаданные готовы'), findsOneWidget);
+  }, skip: !Platform.isMacOS);
+
   group('Проверка 1: Local файлы без AppFile в проектах', () {
     late Directory tempRoot;
     late Directory projectDir;

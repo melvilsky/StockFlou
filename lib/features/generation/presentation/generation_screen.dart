@@ -881,7 +881,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       for (final f in dbFiles) {
         for (final folder in foldersToScan) {
           if (isPathInFolder(f.path, folder, includeSubfolders: isRecursive)) {
-            dbPathsInScope.add(f.path);
+            dbPathsInScope.add(pathComparisonKey(f.path));
             break;
           }
         }
@@ -903,9 +903,10 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
             if (entity is File) {
               final path = entity.path;
               final ext = path.split('.').last.toLowerCase();
+              final pathKey = pathComparisonKey(path);
               if (allExtensions.contains('.$ext') &&
-                  !dbPathsInScope.contains(path) &&
-                  seenLocalPaths.add(path)) {
+                  !dbPathsInScope.contains(pathKey) &&
+                  seenLocalPaths.add(pathKey)) {
                 newLocal.add(entity);
               }
             }
@@ -2305,8 +2306,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       final uploaded = {
         for (final job
             in ref.read(uploadQueueProvider).value ?? const <UploadJob>[])
-          if (job.status == UploadJobStatus.success &&
-              job.stockKey == stockKey)
+          if (job.status == UploadJobStatus.success && job.stockKey == stockKey)
             job.fileId,
       };
       var candidates =
@@ -2367,16 +2367,15 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     _ => key,
   };
 
-  static String _tagNames(Set<String>? tags) =>
-      (tags ?? const <String>{})
-          .map(
-            (t) => switch (t) {
-              AppTags.editorial => 'Editorial',
-              AppTags.aiGenerated => 'AI',
-              _ => t,
-            },
-          )
-          .join(' или ');
+  static String _tagNames(Set<String>? tags) => (tags ?? const <String>{})
+      .map(
+        (t) => switch (t) {
+          AppTags.editorial => 'Editorial',
+          AppTags.aiGenerated => 'AI',
+          _ => t,
+        },
+      )
+      .join(' или ');
 
   /// Собирает общие/различные значения выделения для редактора.
   BatchFieldInfo _buildBatchInfo(List<String> paths) {
@@ -2564,15 +2563,9 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
 
   void _showSuccess(String message) {
     if (!_isLive) return;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message),
-        backgroundColor:
-            isDark ? AppTheme.successColorDark : AppTheme.successColor,
-        behavior: SnackBarBehavior.floating,
-      ),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(successSnackBar(context, message));
   }
 
   DateTime? _shootDateOf(AppFile file) {
@@ -2887,6 +2880,9 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       collectionFileIds: collectionFileIds,
       selectionFileIds: selectionFileIds,
     );
+    final catalogPathKeys = {
+      for (final file in dbFilesInScope) pathComparisonKey(file.path),
+    };
 
     final currentLocalFiles =
         (scope.type == SearchScopeType.folder ||
@@ -2916,7 +2912,9 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
                   }
                   return true;
                 })
-                .where((lf) => !dbFilesInScope.any((df) => df.path == lf.path))
+                .where(
+                  (lf) => !catalogPathKeys.contains(pathComparisonKey(lf.path)),
+                )
                 .toList()
             : <File>[];
 
@@ -3276,8 +3274,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
                                 ),
                             onOpenPreview: () => _showFullPreview(item.path),
                             onMenu:
-                                () => _showCardMenu(
-                                  context,
+                                (anchor) => _showCardMenu(
+                                  anchor,
                                   item.path,
                                   allPaths,
                                   existing: item.existing,
@@ -3331,8 +3329,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
               ),
           onOpenPreview: () => _showFullPreview(item.path),
           onMenu:
-              () => _showCardMenu(
-                context,
+              (anchor) => _showCardMenu(
+                anchor,
                 item.path,
                 allPaths,
                 existing: item.existing,
@@ -3439,10 +3437,13 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       workspaceWidth - AppSizes.gridMinVisibleWidth,
     );
     final forceCollapsed = maxEditor < AppSizes.editorMinWidth;
-    final width = (_editorWidthOverride ?? AppSizes.editorDefaultWidth).clamp(
-      AppSizes.editorMinWidth,
-      math.max(AppSizes.editorMinWidth, maxEditor),
-    ).toDouble();
+    final width =
+        (_editorWidthOverride ?? AppSizes.editorDefaultWidth)
+            .clamp(
+              AppSizes.editorMinWidth,
+              math.max(AppSizes.editorMinWidth, maxEditor),
+            )
+            .toDouble();
     if (_selectedPaths.isEmpty) {
       // Подсказка занимает ширину панели, чтобы сетка не перестраивалась
       // при первом выделении.
@@ -3676,51 +3677,20 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
   }
 
   Future<void> _showCardMenu(
-    BuildContext context,
+    BuildContext anchor,
     String path,
     List<String> allPaths, {
     AppFile? existing,
     File? local,
   }) async {
     final index = allPaths.indexOf(path);
-    final action = await showDialog<String>(
-      context: context,
-      builder:
-          (ctx) => SimpleDialog(
-            title: Text(path.split(Platform.pathSeparator).last),
-            children: [
-              SimpleDialogOption(
-                onPressed: () => Navigator.of(ctx).pop('preview'),
-                child: const Text('Открыть полностью'),
-              ),
-              SimpleDialogOption(
-                onPressed: () => Navigator.of(ctx).pop('toggle'),
-                child: Text(
-                  _selectedPaths.contains(path)
-                      ? 'Снять выделение с файла'
-                      : 'Выделить файл',
-                ),
-              ),
-              if (existing != null) ...[
-                SimpleDialogOption(
-                  onPressed: () => Navigator.of(ctx).pop('rename'),
-                  child: const Text('Переименовать'),
-                ),
-                SimpleDialogOption(
-                  onPressed: () => Navigator.of(ctx).pop('duplicate'),
-                  child: const Text('Дублировать'),
-                ),
-                SimpleDialogOption(
-                  onPressed: () => Navigator.of(ctx).pop('move'),
-                  child: const Text('Переместить'),
-                ),
-                SimpleDialogOption(
-                  onPressed: () => Navigator.of(ctx).pop('trash'),
-                  child: const Text('В корзину'),
-                ),
-              ],
-            ],
-          ),
+    final action = await showAnchoredFileMenu<String>(
+      anchor: anchor,
+      items: fileActionMenuItems(
+        inCatalog: existing != null,
+        fileOnDisk: existing == null || File(existing.path).existsSync(),
+        selected: _selectedPaths.contains(path),
+      ),
     );
     if (!mounted || action == null) return;
     if (action == 'preview') {
@@ -3766,6 +3736,9 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       case 'move':
         if (!context.mounted) return;
         outcome = await commands.move(context, files);
+      case 'relink':
+        if (!context.mounted) return;
+        outcome = await commands.relink(context, file);
       case 'trash':
         if (!context.mounted) return;
         outcome = await commands.trash(context, files);
@@ -3790,6 +3763,11 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       }
     });
     _syncGridSelectionToProvider();
+    if (result.pathChanges.isNotEmpty) {
+      ref
+          .read(uploadQueueProvider.notifier)
+          .noteRelocatedPaths(result.pathChanges);
+    }
     await ref.read(filesProvider.notifier).reload();
     if (!mounted) return;
     if (result.isError) {

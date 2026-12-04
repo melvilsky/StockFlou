@@ -64,10 +64,13 @@ String _normalizeMacPrivate(String path) {
   return path;
 }
 
+String pathComparisonKey(String path) =>
+    _normalizeMacPrivate(normalizeFolderPath(path));
+
 /// true, если [candidate] — это [rootPath] или путь внутри него.
 bool isPathInsideRoot(String candidate, String rootPath) {
-  final c = _normalizeMacPrivate(normalizeFolderPath(candidate));
-  final r = _normalizeMacPrivate(normalizeFolderPath(rootPath));
+  final c = pathComparisonKey(candidate);
+  final r = pathComparisonKey(rootPath);
   if (c == r) return true;
   if (r == '/') return c.length > 1 && c.startsWith('/');
   return c.startsWith('$r/');
@@ -80,8 +83,8 @@ bool isPathInFolder(
   String folderPath, {
   required bool includeSubfolders,
 }) {
-  final f = _normalizeMacPrivate(normalizeFolderPath(filePath));
-  final root = _normalizeMacPrivate(normalizeFolderPath(folderPath));
+  final f = pathComparisonKey(filePath);
+  final root = pathComparisonKey(folderPath);
   if (root.isEmpty) return false;
   if (f == root) return true;
   final prefix = root == '/' ? '/' : '$root/';

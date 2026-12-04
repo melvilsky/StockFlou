@@ -12,6 +12,10 @@ typedef ExiftoolProcessRunner =
 class MetadataService {
   static final Map<String, int> _activeWrites = {};
 
+  /// После успешной записи ExifTool файл меняет размер, дату и заголовок.
+  /// Подписчик заново сохраняет сигнатуру, иначе прерванную связь нельзя подтвердить.
+  static Future<void> Function(String path)? fingerprintRefresh;
+
   /// true, пока [writeMetadataDetailed] для этого пути не завершился.
   static bool isWriting(String filePath) =>
       _activeWrites.containsKey(_operationPath(filePath));
@@ -83,7 +87,7 @@ class MetadataService {
   }) async {
     _beginWrite(filePath);
     try {
-      return await _writeMetadataDetailed(
+      final result = await _writeMetadataDetailed(
         filePath: filePath,
         title: title,
         keywords: keywords,
@@ -93,6 +97,17 @@ class MetadataService {
         shootDate: shootDate,
         runProcess: runProcess,
       );
+      if (result.success) {
+        final refresh = fingerprintRefresh;
+        if (refresh != null) {
+          try {
+            await refresh(filePath);
+          } catch (error) {
+            debugPrint('Fingerprint refresh failed for $filePath: $error');
+          }
+        }
+      }
+      return result;
     } finally {
       _endWrite(filePath);
     }

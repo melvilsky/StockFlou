@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:path/path.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import '../../features/file_operations/domain/file_fingerprint.dart';
 import '../../models/app_file.dart';
 import '../../models/upload_job.dart';
 
@@ -10,7 +11,7 @@ class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._init();
   static const _databaseFileName = 'stock_flow_state.db';
   static const _legacyDatabaseFileName = 'stockflou_state.db';
-  static const databaseVersion = 8;
+  static const databaseVersion = 9;
 
   DatabaseHelper._init([this._directoryPath]);
 
@@ -133,7 +134,8 @@ class DatabaseHelper {
   editorial_date INTEGER,
   workflow_status TEXT NOT NULL DEFAULT 'new',
   created_at INTEGER NOT NULL,
-  tags TEXT NOT NULL DEFAULT ''
+  tags TEXT NOT NULL DEFAULT '',
+  fingerprint TEXT
 )
 ''');
     await db.execute(
@@ -221,6 +223,9 @@ class DatabaseHelper {
     if (oldVersion < 8) {
       await _createFileOperationsJournal(db);
     }
+    if (oldVersion < 9) {
+      await db.execute('ALTER TABLE files ADD COLUMN fingerprint TEXT');
+    }
   }
 
   Future _createOrganizationTables(Database db) async {
@@ -288,10 +293,55 @@ class DatabaseHelper {
 
   Future<void> insertFile(AppFile file) async {
     final db = await database;
-    await db.insert(
+    final fingerprint = await FileFingerprint.read(file.path);
+    final values = file.toMap();
+    if (fingerprint != null) values['fingerprint'] = fingerprint.encode();
+    await db.transaction((txn) async {
+      final updated = await txn.update(
+        'files',
+        values,
+        where: 'id = ?',
+        whereArgs: [file.id],
+      );
+      if (updated == 0) await txn.insert('files', values);
+    });
+  }
+
+  Future<String?> getFileFingerprint(String id, String path) async {
+    final db = await database;
+    final rows = await db.query(
       'files',
-      file.toMap(),
-      conflictAlgorithm: ConflictAlgorithm.replace,
+      columns: ['fingerprint'],
+      where: 'id = ? AND path = ?',
+      whereArgs: [id, path],
+    );
+    return rows.firstOrNull?['fingerprint'] as String?;
+  }
+
+  Future<void> rememberMissingFingerprints() async {
+    final db = await database;
+    final rows = await db.query(
+      'files',
+      columns: ['path'],
+      where: 'fingerprint IS NULL',
+    );
+    for (final row in rows) {
+      await rememberFileFingerprint(row['path'] as String, onlyIfMissing: true);
+    }
+  }
+
+  Future<void> rememberFileFingerprint(
+    String path, {
+    bool onlyIfMissing = false,
+  }) async {
+    final fingerprint = await FileFingerprint.read(path);
+    if (fingerprint == null) return;
+    final db = await database;
+    await db.update(
+      'files',
+      {'fingerprint': fingerprint.encode()},
+      where: onlyIfMissing ? 'path = ? AND fingerprint IS NULL' : 'path = ?',
+      whereArgs: [path],
     );
   }
 
@@ -319,17 +369,60 @@ class DatabaseHelper {
     required String id,
     required String path,
     required String filename,
+    String? expectedPath,
+    String? expectedFingerprint,
+    String? newFingerprint,
   }) async {
+    if (expectedPath != null &&
+        (expectedFingerprint == null || expectedFingerprint.isEmpty)) {
+      throw StateError(
+        'Для этой записи нет сохранённой сигнатуры. Одинакового имени недостаточно.',
+      );
+    }
     final db = await database;
     final now = DateTime.now().millisecondsSinceEpoch;
     await db.transaction((txn) async {
+      if (expectedPath != null) {
+        final occupied = await txn.query(
+          'files',
+          columns: ['id'],
+          where: 'path = ? AND id != ?',
+          whereArgs: [path, id],
+          limit: 1,
+        );
+        if (occupied.isNotEmpty) {
+          throw StateError('Этот файл уже связан с другой записью каталога.');
+        }
+        final uploading = await txn.query(
+          'upload_jobs',
+          columns: ['id'],
+          where: 'file_id = ? AND status = ?',
+          whereArgs: [id, 'uploading'],
+          limit: 1,
+        );
+        if (uploading.isNotEmpty) {
+          throw StateError('Дождитесь завершения загрузки файла.');
+        }
+      }
       final updated = await txn.update(
         'files',
-        {'path': path, 'filename': filename},
-        where: 'id = ?',
-        whereArgs: [id],
+        {
+          'path': path,
+          'filename': filename,
+          if (newFingerprint != null) 'fingerprint': newFingerprint,
+        },
+        where:
+            expectedPath == null ? 'id = ?' :
+            'id = ? AND path = ? AND fingerprint = ?',
+        whereArgs: [
+          id,
+          if (expectedPath != null) ...[expectedPath, expectedFingerprint],
+        ],
       );
       if (updated == 0) {
+        if (expectedPath != null) {
+          throw StateError('Запись каталога изменилась. Выберите файл заново.');
+        }
         throw StateError('Catalog file not found: $id');
       }
       await txn.update(

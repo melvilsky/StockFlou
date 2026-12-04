@@ -1031,6 +1031,7 @@ class _SearchFieldState extends ConsumerState<_SearchField> {
                 )
                 : null,
         child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Icon(Icons.search, size: 18, color: palette.textMuted),
             const SizedBox(width: AppSpacing.sm - 2),
@@ -1041,18 +1042,30 @@ class _SearchFieldState extends ConsumerState<_SearchField> {
                 autofocus: widget.autofocus,
                 textAlignVertical: TextAlignVertical.center,
                 maxLines: 1,
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 1.35,
-                  color: palette.text,
-                ),
+                style: TextStyle(fontSize: 13, height: 1, color: palette.text),
                 cursorColor: palette.selection,
+                cursorHeight: 16,
                 onChanged: _applyQuery,
-                decoration: InputDecoration.collapsed(
+                // Тема рисует OutlineInputBorder на enabled/focused, даже если
+                // задан collapsed. У поиска рамка одна — у внешнего контейнера,
+                // иначе внутренняя обводка наезжает на плейсхолдер.
+                decoration: InputDecoration(
+                  isCollapsed: true,
+                  isDense: true,
+                  filled: false,
+                  hoverColor: Colors.transparent,
+                  focusColor: Colors.transparent,
+                  contentPadding: EdgeInsets.zero,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  disabledBorder: InputBorder.none,
+                  errorBorder: InputBorder.none,
+                  focusedErrorBorder: InputBorder.none,
                   hintText: 'Поиск по файлам и метаданным',
                   hintStyle: TextStyle(
                     fontSize: 13,
-                    height: 1.35,
+                    height: 1,
                     color: palette.textMuted,
                   ),
                 ),

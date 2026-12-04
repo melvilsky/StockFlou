@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
 
@@ -9,10 +10,40 @@ import '../../../../core/services/metadata_service.dart';
 import '../../../../core/state/editorial_state_provider.dart';
 import '../../../../core/state/files_provider.dart';
 import '../../../../core/state/settings_provider.dart';
+import '../../../../core/theme/app_theme.dart';
+import '../../../../core/theme/design_tokens.dart';
+import '../../../../core/widgets/app_tooltip.dart';
 import '../../../../core/widgets/single_click_area.dart';
 import '../../../../models/app_file.dart';
 import '../../domain/metadata_generation_operation.dart';
 import 'generation_widgets.dart';
+
+/// Заголовок группы в инспекторе. В ней две разные метки, не только Editorial.
+const contentTypeGroupTitle = 'Тип контента';
+
+/// Происхождение файла. Это не кнопка генерации метаданных.
+const aiProvenanceLabel = 'Создано ИИ';
+
+const editorialContentLabel = 'Эдиториал';
+
+const aiProvenanceCaption =
+    'Создано ИИ — происхождение файла, а не генерация названия и ключей.';
+
+const aiProvenanceTooltip =
+    'Метка происхождения: материал создан ИИ. Генерация названия и ключей её не ставит.';
+
+const editorialContentTooltip =
+    'Редакционный материал: событие, новость или известная личность.';
+
+const aiProvenanceSemanticsLabel = 'Создано ИИ, происхождение файла';
+
+const editorialSemanticsLabel = 'Эдиториал, тип материала';
+
+const _toggleShortcuts = <ShortcutActivator, Intent>{
+  SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+  SingleActivator(LogicalKeyboardKey.numpadEnter): ActivateIntent(),
+  SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+};
 
 /// Editorial metadata section: toggle pills + city / country / date fields.
 /// Reads and writes editorial state via [editorialStateProvider].
@@ -261,10 +292,11 @@ class _GenerationEditorialSectionState
             (file.editorialCountry?.isNotEmpty ?? false))
           '${file.editorialCity ?? ''}|${file.editorialCountry ?? ''}',
     };
-    final knownLocations = <String>{
-      ...savedLocations,
-      ...catalogLocations,
-    }.where((e) => e != '|').toList();
+    final knownLocations =
+        <String>{
+          ...savedLocations,
+          ...catalogLocations,
+        }.where((e) => e != '|').toList();
     final cities =
         knownLocations
             .map((e) => e.split('|').first)
@@ -281,14 +313,18 @@ class _GenerationEditorialSectionState
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Tag toggle pills — AI and Editorial side by side
+        // Метки происхождения и типа. Цвет сам по себе не показывает включение.
         const SizedBox(height: 4),
-        Row(
+        Wrap(
+          spacing: AppSpacing.sm,
+          runSpacing: AppSpacing.sm,
           children: [
             _TagToggle(
-              label: 'AI',
+              key: const ValueKey('content-type-ai'),
+              label: aiProvenanceLabel,
+              semanticsLabel: aiProvenanceSemanticsLabel,
+              tooltip: aiProvenanceTooltip,
               icon: Icons.auto_awesome,
-              color: const Color(0xFF7C3AED),
               isActive: editorial.isAI,
               onTap: () async {
                 final newVal = !editorial.isAI;
@@ -296,11 +332,12 @@ class _GenerationEditorialSectionState
                 await _updateAITag(newVal);
               },
             ),
-            const SizedBox(width: 8),
             _TagToggle(
-              label: 'Эдиториал',
+              key: const ValueKey('content-type-editorial'),
+              label: editorialContentLabel,
+              semanticsLabel: editorialSemanticsLabel,
+              tooltip: editorialContentTooltip,
               icon: Icons.newspaper,
-              color: const Color(0xFFD97706),
               isActive: editorial.isEditorial,
               onTap: () async {
                 final newVal = !editorial.isEditorial;
@@ -512,63 +549,139 @@ class _GenerationEditorialSectionState
   }
 }
 
-/// Pill-shaped toggle button used for AI / Editorial tag selection.
-class _TagToggle extends StatelessWidget {
+/// Переключатель метки. Выключенное состояние нейтральное: пустой квадрат,
+/// графитовая поверхность и читаемая подпись. Включение добавляет галочку.
+class _TagToggle extends StatefulWidget {
   final String label;
+  final String semanticsLabel;
+  final String tooltip;
   final IconData icon;
-  final Color color;
   final bool isActive;
   final VoidCallback onTap;
 
   const _TagToggle({
+    super.key,
     required this.label,
+    required this.semanticsLabel,
+    required this.tooltip,
     required this.icon,
-    required this.color,
     required this.isActive,
     required this.onTap,
   });
 
   @override
+  State<_TagToggle> createState() => _TagToggleState();
+}
+
+class _TagToggleState extends State<_TagToggle> {
+  bool _focused = false;
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeInOut,
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: isActive ? color : color.withValues(alpha: 0.07),
-          borderRadius: BorderRadius.circular(6),
-          border: Border.all(
-            color: isActive ? color : color.withValues(alpha: 0.35),
-            width: 1,
+    final palette = AppPalette.of(context);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final fill =
+        widget.isActive
+            ? palette.selectionSurface
+            : (_hovered ? palette.surfaceHover : palette.surfaceRaised);
+    final borderColor =
+        _focused
+            ? palette.text
+            : (widget.isActive ? palette.selection : palette.controlBorder);
+
+    return AppTooltip(
+      message: widget.tooltip,
+      child: FocusableActionDetector(
+        shortcuts: _toggleShortcuts,
+        actions: <Type, Action<Intent>>{
+          ActivateIntent: CallbackAction<ActivateIntent>(
+            onInvoke: (_) {
+              widget.onTap();
+              return null;
+            },
           ),
-          boxShadow:
-              isActive
-                  ? [
-                    BoxShadow(
-                      color: color.withValues(alpha: 0.25),
-                      blurRadius: 4,
-                      offset: const Offset(0, 1),
+        },
+        includeFocusSemantics: false,
+        onShowFocusHighlight: (value) {
+          if (_focused == value) return;
+          setState(() => _focused = value);
+        },
+        onShowHoverHighlight: (value) {
+          if (_hovered == value) return;
+          setState(() => _hovered = value);
+        },
+        mouseCursor: SystemMouseCursors.click,
+        child: Semantics(
+          container: true,
+          button: true,
+          focusable: true,
+          focused: _focused,
+          toggled: widget.isActive,
+          label: widget.semanticsLabel,
+          onTap: widget.onTap,
+          excludeSemantics: true,
+          child: SingleClickArea(
+            onTap: widget.onTap,
+            child: AnimatedContainer(
+              duration: reduceMotion ? Duration.zero : AppMotion.stateChange,
+              curve: AppMotion.easing,
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.sm,
+                vertical: 6,
+              ),
+              decoration: BoxDecoration(
+                color: fill,
+                borderRadius: BorderRadius.circular(AppRadius.chip),
+                border: Border.all(color: borderColor, width: AppStroke.focus),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _ToggleMark(active: widget.isActive),
+                  const SizedBox(width: 6),
+                  Icon(widget.icon, size: 14, color: palette.text),
+                  const SizedBox(width: 4),
+                  Text(
+                    widget.label,
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.35,
+                      fontWeight:
+                          widget.isActive ? FontWeight.w600 : FontWeight.w500,
+                      color: palette.text,
                     ),
-                  ]
-                  : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 11, color: isActive ? Colors.white : color),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w600,
-                color: isActive ? Colors.white : color,
+                  ),
+                ],
               ),
             ),
-          ],
+          ),
         ),
+      ),
+    );
+  }
+}
+
+class _ToggleMark extends StatelessWidget {
+  final bool active;
+
+  const _ToggleMark({required this.active});
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return SizedBox(
+      width: 14,
+      height: 14,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(3),
+          border: Border.all(
+            color: active ? palette.selection : palette.controlBorder,
+            width: 1.5,
+          ),
+        ),
+        child: active ? Icon(Icons.check, size: 12, color: palette.text) : null,
       ),
     );
   }

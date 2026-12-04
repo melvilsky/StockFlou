@@ -6,6 +6,10 @@ import '../database/database_helper.dart';
 class FilesNotifier extends AsyncNotifier<List<AppFile>> {
   @override
   Future<List<AppFile>> build() async {
+    // Первая загрузка после обновления схемы снимает сигнатуру с каждого
+    // файла, у которого её ещё нет. Без этого старую запись нельзя
+    // безопасно связать заново, когда файл ещё лежит на месте.
+    await DatabaseHelper.instance.rememberMissingFingerprints();
     final files = await DatabaseHelper.instance.getAllFiles();
     return _filterExistingFiles(files);
   }

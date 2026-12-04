@@ -215,6 +215,118 @@ Color _workflowStatusColor(WorkflowStatus status, AppPalette palette) {
   }
 }
 
+TextStyle _statusTextStyle(AppPalette palette) {
+  return TextStyle(fontSize: 11, height: 1.2, color: palette.textMuted);
+}
+
+double _textWidth(BuildContext context, String text, TextStyle style) {
+  final painter = TextPainter(
+    text: TextSpan(text: text, style: style),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+    maxLines: 1,
+  )..layout();
+  final width = painter.width;
+  painter.dispose();
+  return width;
+}
+
+/// Ширина подписи статуса вместе с иконкой.
+double _statusBlockWidth(BuildContext context, String label) {
+  return 17 +
+      _textWidth(context, label, _statusTextStyle(AppPalette.of(context)));
+}
+
+/// Место, которое нужно размеру и разрешению, чтобы не отнимать его у статуса.
+double _metaSlotWidth(BuildContext context) {
+  final scale = MediaQuery.textScalerOf(context).scale(1);
+  return math.min(220, 148 * scale);
+}
+
+/// Успех: цвет роли success и текст, который на нём читается в обеих темах.
+/// Ширина ограничена, на узком окне остаётся только поле от края.
+SnackBar successSnackBar(BuildContext context, String message) {
+  final palette = AppPalette.of(context);
+  final background = palette.success;
+  final foreground =
+      background.computeLuminance() > 0.4
+          ? AppPalette.dark.onPrimary
+          : AppPalette.light.onPrimary;
+  final screen = MediaQuery.sizeOf(context).width;
+  final available = math.max(0.0, screen - 32);
+  final cap = screen < 480 ? available : math.min(420.0, available);
+  final side = math.max(0.0, (screen - cap) / 2);
+  return SnackBar(
+    content: Text(
+      message,
+      style: TextStyle(color: foreground, fontSize: 13, height: 1.35),
+    ),
+    backgroundColor: background,
+    behavior: SnackBarBehavior.floating,
+    margin: EdgeInsets.fromLTRB(side, 0, side, 16),
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(AppRadius.control),
+    ),
+  );
+}
+
+/// Пункты меню файла. У отсутствующего файла каталога нет действий,
+/// которым нужен файл на диске; связь и выделение остаются.
+List<PopupMenuEntry<String>> fileActionMenuItems({
+  required bool inCatalog,
+  required bool fileOnDisk,
+  required bool selected,
+}) {
+  final missing = inCatalog && !fileOnDisk;
+  return [
+    if (!missing)
+      const PopupMenuItem<String>(
+        value: 'preview',
+        child: Text('Открыть полностью'),
+      ),
+    PopupMenuItem<String>(
+      value: 'toggle',
+      child: Text(selected ? 'Снять выделение с файла' : 'Выделить файл'),
+    ),
+    if (missing)
+      const PopupMenuItem<String>(
+        value: 'relink',
+        child: Text('Указать новое расположение'),
+      ),
+    if (inCatalog && !missing) ...const [
+      PopupMenuItem<String>(value: 'rename', child: Text('Переименовать')),
+      PopupMenuItem<String>(value: 'duplicate', child: Text('Дублировать')),
+      PopupMenuItem<String>(value: 'move', child: Text('Переместить')),
+      PopupMenuItem<String>(value: 'trash', child: Text('В корзину')),
+    ],
+  ];
+}
+
+/// Меню у кнопки, без затемнения по центру экрана.
+/// [showMenu] само сдвигает меню от края оверлея.
+Future<T?> showAnchoredFileMenu<T>({
+  required BuildContext anchor,
+  required List<PopupMenuEntry<T>> items,
+}) {
+  final box = anchor.findRenderObject();
+  final overlay = Navigator.of(anchor).overlay?.context.findRenderObject();
+  if (box is! RenderBox ||
+      overlay is! RenderBox ||
+      !box.hasSize ||
+      !box.attached) {
+    return Future<T?>.value();
+  }
+  final origin = box.localToGlobal(Offset.zero, ancestor: overlay);
+  return showMenu<T>(
+    context: anchor,
+    position: RelativeRect.fromRect(
+      origin & box.size,
+      Offset.zero & overlay.size,
+    ),
+    items: items,
+  );
+}
+
 // ─── Shared small widgets ────────────────────────────────────────────────────
 
 /// Enter/Space activates the focused card or list row.
@@ -461,10 +573,11 @@ class _CardCheckbox extends StatelessWidget {
 }
 
 /// Small icon button over the thumbnail (menu in the card / list row).
+/// Контекст кнопки уходит в [onPressed], чтобы меню встало рядом с ней.
 class _OverlayIconButton extends StatelessWidget {
   final IconData icon;
   final String tooltip;
-  final VoidCallback onPressed;
+  final ValueChanged<BuildContext> onPressed;
   final double size;
   final Color foreground;
 
@@ -479,21 +592,21 @@ class _OverlayIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return AppTooltip(
-      message: tooltip,
-      child: Material(
-        color: palette.surface.withValues(alpha: 0.8),
-        borderRadius: BorderRadius.circular(6),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onPressed,
-          child: SizedBox(
-            width: size,
-            height: size,
-            child: Icon(icon, size: 18, color: foreground),
-          ),
-        ),
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: () => onPressed(context),
+      style: IconButton.styleFrom(
+        fixedSize: Size(size, size),
+        minimumSize: Size(size, size),
+        maximumSize: Size(size, size),
+        padding: EdgeInsets.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: VisualDensity.compact,
+        backgroundColor: palette.surface.withValues(alpha: 0.8),
+        foregroundColor: foreground,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
       ),
+      icon: Icon(icon, size: 18),
     );
   }
 }
@@ -557,7 +670,7 @@ class GenerationGridCard extends StatefulWidget {
   final List<String> tags;
   final VoidCallback onTap;
   final VoidCallback? onOpenPreview;
-  final VoidCallback? onMenu;
+  final ValueChanged<BuildContext>? onMenu;
   final bool showCheckbox;
 
   const GenerationGridCard({
@@ -581,6 +694,7 @@ class GenerationGridCard extends StatefulWidget {
 class _GenerationGridCardState extends State<GenerationGridCard> {
   bool _hovered = false;
   bool _focused = false;
+
   /// Одиночный клик выбирает файл. Полный просмотр открывается из меню
   /// карточки (см. `onMenu`), чтобы не заводить таймеры двойного клика.
   void _handleCardTap() {
@@ -730,6 +844,92 @@ class _GenerationGridCardState extends State<GenerationGridCard> {
   }
 }
 
+/// Статус занимает свою ширину. Размер и разрешение встают справа, только
+/// если для полной подписи статуса ещё остаётся место; иначе уходят на
+/// следующую строку.
+class _StatusWithMeta extends StatelessWidget {
+  final String statusLabel;
+  final IconData statusIcon;
+  final Color statusColor;
+  final String path;
+  final bool isAccessible;
+
+  const _StatusWithMeta({
+    required this.statusLabel,
+    required this.statusIcon,
+    required this.statusColor,
+    required this.path,
+    required this.isAccessible,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final style = _statusTextStyle(AppPalette.of(context));
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxWidth = constraints.maxWidth;
+        final beside =
+            maxWidth.isFinite &&
+            _statusBlockWidth(context, statusLabel) +
+                    6 +
+                    _metaSlotWidth(context) <=
+                maxWidth;
+        final scale = MediaQuery.textScalerOf(context).scale(1);
+        final meta = _MediaMetaText(
+          path: path,
+          isAccessible: isAccessible,
+          showResolution: maxWidth >= (beside ? 232 : 280) * scale,
+        );
+        final icon = Icon(statusIcon, size: 13, color: statusColor);
+        if (beside) {
+          return Row(
+            children: [
+              icon,
+              const SizedBox(width: 4),
+              AppTooltip(
+                message: statusLabel,
+                child: Text(
+                  statusLabel,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: style,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Align(alignment: Alignment.centerRight, child: meta),
+              ),
+            ],
+          );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                icon,
+                const SizedBox(width: 4),
+                Expanded(
+                  child: AppTooltip(
+                    message: statusLabel,
+                    child: Text(
+                      statusLabel,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: style,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            meta,
+          ],
+        );
+      },
+    );
+  }
+}
+
 /// Two compact lines: filename + tag markers, then status + size/resolution.
 class _GenerationCardFooter extends StatelessWidget {
   final String filename;
@@ -786,46 +986,12 @@ class _GenerationCardFooter extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 2),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              // Разрешение — первое, что уходит в tooltip на узкой карточке.
-              // Порог масштабируется вместе с текстом, чтобы при 150% не
-              // оставалось обрезанного статуса.
-              final textScale = MediaQuery.textScalerOf(context).scale(1);
-              final showResolution = constraints.maxWidth >= 232 * textScale;
-              return Row(
-                children: [
-                  Icon(statusIcon, size: 13, color: statusColor),
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: AppTooltip(
-                      message: statusLabel,
-                      child: Text(
-                        statusLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11,
-                          height: 1.2,
-                          color: palette.textMuted,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  ConstrainedBox(
-                    constraints: BoxConstraints(
-                      maxWidth: constraints.maxWidth * 0.55,
-                    ),
-                    child: _MediaMetaText(
-                      path: path,
-                      isAccessible: isAccessible,
-                      showResolution: showResolution,
-                    ),
-                  ),
-                ],
-              );
-            },
+          _StatusWithMeta(
+            statusLabel: statusLabel,
+            statusIcon: statusIcon,
+            statusColor: statusColor,
+            path: path,
+            isAccessible: isAccessible,
           ),
         ],
       ),
@@ -846,7 +1012,7 @@ class GenerationFileListTile extends StatefulWidget {
   final List<String> tags;
   final VoidCallback onTap;
   final VoidCallback? onOpenPreview;
-  final VoidCallback? onMenu;
+  final ValueChanged<BuildContext>? onMenu;
   final bool showCheckbox;
 
   const GenerationFileListTile({
@@ -870,6 +1036,7 @@ class GenerationFileListTile extends StatefulWidget {
 class _GenerationFileListTileState extends State<GenerationFileListTile> {
   bool _hovered = false;
   bool _focused = false;
+
   /// См. _GenerationGridCardState._handleCardTap.
   void _handleTileTap() {
     widget.onTap();
@@ -942,12 +1109,45 @@ class _GenerationFileListTileState extends State<GenerationFileListTile> {
                       ),
                       child: LayoutBuilder(
                         builder: (context, constraints) {
-                          // Не отдаём метаданным место, нужное миниатюре,
-                          // имени и статусу: на узкой строке они уходят в
-                          // tooltip, а не выталкивают соседей.
-                          final metaMaxWidth = math.min(
-                            math.min(220.0, constraints.maxWidth * 0.42),
-                            math.max(0.0, constraints.maxWidth - 40 - 20 - 96),
+                          // Размер стоит справа, только если полная подпись
+                          // статуса остаётся на одной строке. Иначе размер
+                          // переносится под статус.
+                          final maxWidth = constraints.maxWidth;
+                          const chrome = 40.0 + 10 + 10;
+                          final statusNeed = _statusBlockWidth(
+                            context,
+                            statusLabel,
+                          );
+                          final minMeta = _metaSlotWidth(context);
+                          final room = math.max(
+                            0.0,
+                            maxWidth - chrome - statusNeed,
+                          );
+                          final beside = maxWidth.isFinite && room >= minMeta;
+                          final metaWidth =
+                              beside ? math.min(220.0, room) : 0.0;
+                          final filename = Row(
+                            children: [
+                              Expanded(
+                                child: AppTooltip(
+                                  message: widget.filename,
+                                  child: Text(
+                                    widget.filename,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      height: 1.3,
+                                      color: palette.text,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (widget.tags.isNotEmpty)
+                                const SizedBox(width: 6),
+                              _TagMarkers(widget.tags),
+                            ],
                           );
                           return Row(
                             children: [
@@ -969,69 +1169,54 @@ class _GenerationFileListTileState extends State<GenerationFileListTile> {
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    Row(
-                                      children: [
-                                        Expanded(
-                                          child: AppTooltip(
-                                            message: widget.filename,
-                                            child: Text(
-                                              widget.filename,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                fontWeight: FontWeight.w500,
-                                                height: 1.3,
-                                                color: palette.text,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                        if (widget.tags.isNotEmpty)
-                                          const SizedBox(width: 6),
-                                        _TagMarkers(widget.tags),
-                                      ],
-                                    ),
+                                    filename,
                                     const SizedBox(height: 2),
-                                    Row(
-                                      children: [
-                                        Icon(
-                                          statusIcon,
-                                          size: 13,
-                                          color: statusColor,
-                                        ),
-                                        const SizedBox(width: 4),
-                                        Expanded(
-                                          child: AppTooltip(
-                                            message: statusLabel,
-                                            child: Text(
-                                              statusLabel,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                height: 1.2,
-                                                color: palette.textMuted,
+                                    if (beside)
+                                      Row(
+                                        children: [
+                                          Icon(
+                                            statusIcon,
+                                            size: 13,
+                                            color: statusColor,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Expanded(
+                                            child: AppTooltip(
+                                              message: statusLabel,
+                                              child: Text(
+                                                statusLabel,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: _statusTextStyle(
+                                                  palette,
+                                                ),
                                               ),
                                             ),
                                           ),
-                                        ),
-                                      ],
-                                    ),
+                                        ],
+                                      )
+                                    else
+                                      _StatusWithMeta(
+                                        statusLabel: statusLabel,
+                                        statusIcon: statusIcon,
+                                        statusColor: statusColor,
+                                        path: widget.imagePath,
+                                        isAccessible: widget.isAccessible,
+                                      ),
                                   ],
                                 ),
                               ),
-                              const SizedBox(width: 10),
-                              ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  maxWidth: metaMaxWidth,
+                              if (beside) ...[
+                                const SizedBox(width: 10),
+                                SizedBox(
+                                  width: metaWidth,
+                                  child: _MediaMetaText(
+                                    path: widget.imagePath,
+                                    isAccessible: widget.isAccessible,
+                                    showResolution: true,
+                                  ),
                                 ),
-                                child: _MediaMetaText(
-                                  path: widget.imagePath,
-                                  isAccessible: widget.isAccessible,
-                                  showResolution: true,
-                                ),
-                              ),
+                              ],
                             ],
                           );
                         },

@@ -4,6 +4,7 @@ import 'package:window_manager/window_manager.dart';
 
 import 'core/constants/app_constants.dart';
 import 'core/database/database_helper.dart';
+import 'core/services/metadata_service.dart';
 import 'core/services/window_config_service.dart';
 import 'features/file_operations/services/crash_recovery_service.dart';
 import 'core/state/history_filter_provider.dart';
@@ -18,6 +19,8 @@ import 'features/settings/settings_screen.dart';
 
 Future<void> main() async {
   StockFlowBinding();
+  MetadataService.fingerprintRefresh =
+      (path) => DatabaseHelper.instance.rememberFileFingerprint(path);
 
   await windowManager.ensureInitialized();
   try {

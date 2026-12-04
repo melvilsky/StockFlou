@@ -97,6 +97,8 @@ class UploadJob {
   });
 
   UploadJob copyWith({
+    String? filePath,
+    String? filename,
     UploadJobStatus? status,
     double? progress,
     Object? errorMessage = _sentinel,
@@ -105,8 +107,8 @@ class UploadJob {
     return UploadJob(
       id: id,
       fileId: fileId,
-      filePath: filePath,
-      filename: filename,
+      filePath: filePath ?? this.filePath,
+      filename: filename ?? this.filename,
       stockKey: stockKey,
       protocol: protocol,
       status: status ?? this.status,
