@@ -28,6 +28,7 @@ extension MediaCategoryFilterX on MediaCategoryFilter {
     '.mkv',
     '.webm',
     '.m4v',
+    '.mpg',
   };
 
   static const vectorExtensions = {

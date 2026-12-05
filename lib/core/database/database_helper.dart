@@ -11,7 +11,7 @@ class DatabaseHelper {
   static final DatabaseHelper instance = DatabaseHelper._init();
   static const _databaseFileName = 'stock_flow_state.db';
   static const _legacyDatabaseFileName = 'stockflou_state.db';
-  static const databaseVersion = 9;
+  static const databaseVersion = 10;
 
   DatabaseHelper._init([this._directoryPath]);
 
@@ -135,7 +135,9 @@ class DatabaseHelper {
   workflow_status TEXT NOT NULL DEFAULT 'new',
   created_at INTEGER NOT NULL,
   tags TEXT NOT NULL DEFAULT '',
-  fingerprint TEXT
+  fingerprint TEXT,
+  adobe_category INTEGER,
+  shutterstock_categories TEXT NOT NULL DEFAULT ''
 )
 ''');
     await db.execute(
@@ -225,6 +227,12 @@ class DatabaseHelper {
     }
     if (oldVersion < 9) {
       await db.execute('ALTER TABLE files ADD COLUMN fingerprint TEXT');
+    }
+    if (oldVersion < 10) {
+      await db.execute('ALTER TABLE files ADD COLUMN adobe_category INTEGER');
+      await db.execute(
+        "ALTER TABLE files ADD COLUMN shutterstock_categories TEXT NOT NULL DEFAULT ''",
+      );
     }
   }
 

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../../models/file_metadata_result.dart';
+import '../../models/video_tech_info.dart';
 
 /// Signature for the process launcher used to invoke ExifTool. Tests can
 /// substitute a fake run; production code uses [Process.run].
@@ -125,12 +126,7 @@ class MetadataService {
   }) async {
     // Split comma-separated keywords into individual -Keywords flags so
     // IPTC stores them as separate entries (not one long comma-joined string).
-    final keywordList =
-        keywords
-            .split(',')
-            .map((k) => k.trim())
-            .where((k) => k.isNotEmpty)
-            .toList();
+    final keywordList = _keywordList(keywords);
 
     final descriptionArgs = switch (description) {
       null => const <String>[],
@@ -251,6 +247,120 @@ class MetadataService {
       debugPrint('Metadata read failed for $filePath: $e');
       return FileMetadataReadResult.failure('Failed to run exiftool: $e');
     }
+  }
+
+  /// Writes title, description and keywords into a `.mov` or `.mp4`.
+  ///
+  /// Uses only `-XMP-dc:*` and `-QuickTime:*`. JPEG/IPTC flags are not set.
+  /// ExifTool rewrites the whole container, so call this manually — not
+  /// before an upload. There is no UI hook.
+  ///
+  /// [description] == null leaves description tags untouched;
+  /// [description] == '' clears them.
+  static Future<FileMetadataWriteResult> writeVideoMetadata({
+    required String filePath,
+    required String title,
+    required String keywords,
+    String? description,
+    ExiftoolProcessRunner? runProcess,
+  }) async {
+    if (!_isQuickTimeContainer(filePath)) {
+      return const FileMetadataWriteResult.failure(
+        'QuickTime/XMP metadata is only written to .mov and .mp4 files',
+      );
+    }
+
+    _beginWrite(filePath);
+    try {
+      final result = await _writeVideoMetadata(
+        filePath: filePath,
+        title: title,
+        keywords: keywords,
+        description: description,
+        runProcess: runProcess,
+      );
+      if (result.success) {
+        final refresh = fingerprintRefresh;
+        if (refresh != null) {
+          try {
+            await refresh(filePath);
+          } catch (error) {
+            debugPrint('Fingerprint refresh failed for $filePath: $error');
+          }
+        }
+      }
+      return result;
+    } finally {
+      _endWrite(filePath);
+    }
+  }
+
+  static Future<FileMetadataWriteResult> _writeVideoMetadata({
+    required String filePath,
+    required String title,
+    required String keywords,
+    String? description,
+    ExiftoolProcessRunner? runProcess,
+  }) async {
+    final keywordList = _keywordList(keywords);
+    final descriptionArgs = switch (description) {
+      null => const <String>[],
+      '' => const ['-XMP-dc:Description=', '-QuickTime:Description='],
+      _ => [
+        '-XMP-dc:Description=$description',
+        '-QuickTime:Description=$description',
+      ],
+    };
+
+    // shortcut: QuickTime Keywords is one string (a repeated flag overwrites),
+    // keep XMP-dc:Subject as the list if a portal needs separate items.
+    final args = <String>[
+      '-overwrite_original',
+      // shortcut: LargeFileSupport only lifts the 4 GB cap, rewrite stays whole-file.
+      '-api',
+      'LargeFileSupport=1',
+      '-XMP-dc:Title=$title',
+      '-QuickTime:Title=$title',
+      ...descriptionArgs,
+      '-XMP-dc:Subject=',
+      for (final kw in keywordList) '-XMP-dc:Subject=$kw',
+      '-QuickTime:Keywords=${keywordList.join(', ')}',
+      filePath,
+    ];
+
+    try {
+      final result = await _run(runProcess, args);
+      if (result.exitCode == 0) {
+        debugPrint('Successfully wrote video metadata to $filePath');
+        return const FileMetadataWriteResult.success();
+      }
+      final reason = _describeStderr(result.stderr);
+      debugPrint('Video metadata write failed for $filePath: $reason');
+      return FileMetadataWriteResult.failure(
+        _failureMessage(result.exitCode, reason),
+      );
+    } on ProcessException catch (e) {
+      debugPrint('Video metadata write failed for $filePath: ${e.message}');
+      return FileMetadataWriteResult.failure(
+        'Failed to run exiftool: ${e.message}',
+      );
+    } catch (e) {
+      debugPrint('Video metadata write failed for $filePath: $e');
+      return FileMetadataWriteResult.failure('Failed to run exiftool: $e');
+    }
+  }
+
+  static bool _isQuickTimeContainer(String filePath) {
+    final path = _operationPath(filePath).toLowerCase();
+    return path.endsWith('.mov') || path.endsWith('.mp4');
+  }
+
+  static List<String> _keywordList(String keywords) {
+    return keywords
+        .split(',')
+        .map((k) => k.trim())
+        .where((k) => k.isNotEmpty)
+        .toList();
   }
 
   /// null leaves the tags untouched; any other value, including empty, is written.
@@ -417,16 +527,7 @@ class MetadataService {
       }
       final data = json[0] as Map<String, dynamic>;
 
-      // Audio
-      final channels = data['AudioChannels'];
-      final format = data['AudioFormat'];
-      final sampleRate = data['AudioSampleRate'];
-      final bool hasAudio =
-          (channels != null && channels.toString() != '0') ||
-          (format != null &&
-              format.toString().isNotEmpty &&
-              format.toString() != 'none') ||
-          (sampleRate != null && sampleRate.toString() != '0');
+      final bool hasAudio = VideoTechInfo.hasAudioTrack(data);
 
       // GPS
       final lat = _toDouble(data['GPSLatitude']);
@@ -456,6 +557,57 @@ class MetadataService {
     } catch (e) {
       debugPrint('Error reading EXIF: $e');
       return (lat: null, lon: null, date: null, hasAudio: false);
+    }
+  }
+
+  /// Size, duration, resolution, frame rate, codec and audio presence.
+  ///
+  /// Reads ExifTool numeric JSON (`-n`). Returns null when exiftool fails
+  /// or the JSON is not a file object. Missing tags stay null on the model.
+  static Future<VideoTechInfo?> readVideoTechInfo({
+    required String filePath,
+    ExiftoolProcessRunner? runProcess,
+  }) async {
+    try {
+      final result = await _run(runProcess, [
+        '-json',
+        '-n',
+        '-FileSize',
+        '-Duration',
+        '-MediaDuration',
+        '-ImageWidth',
+        '-ImageHeight',
+        '-SourceImageWidth',
+        '-SourceImageHeight',
+        '-VideoFrameRate',
+        '-AvgFrameRate',
+        '-CompressorName',
+        '-CompressorID',
+        '-AudioChannels',
+        '-AudioFormat',
+        '-AudioSampleRate',
+        filePath,
+      ]);
+
+      if (result.exitCode != 0) {
+        debugPrint(
+          'Video tech read failed for $filePath: ${_describeStderr(result.stderr)}',
+        );
+        return null;
+      }
+
+      final data = _parseJsonRoot(result.stdout as String);
+      if (data == null) {
+        debugPrint('Video tech read failed for $filePath: unexpected JSON');
+        return null;
+      }
+      return VideoTechInfo.fromExiftool(data);
+    } on ProcessException catch (e) {
+      debugPrint('Video tech read failed for $filePath: ${e.message}');
+      return null;
+    } catch (e) {
+      debugPrint('Video tech read failed for $filePath: $e');
+      return null;
     }
   }
 

@@ -1,12 +1,15 @@
-
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/services/csv_metadata_service.dart';
+import '../../../core/state/files_provider.dart';
 import '../../../core/state/upload_queue_provider.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/theme/design_tokens.dart';
 import '../../../core/widgets/app_tooltip.dart';
 import '../../../core/widgets/single_click_area.dart';
+import '../../../models/app_file.dart';
 import '../../../models/upload_job.dart';
 import '../../../core/state/history_filter_provider.dart';
 import '../../../core/state/active_stocks_provider.dart';
@@ -273,6 +276,11 @@ class _StockCard extends ConsumerWidget {
       if (pending > 0) 'ждёт $pending',
       if (paused > 0) 'на паузе $paused',
     ];
+    final uploadedVideos = CsvMetadataService.filesForSuccessfulStockVideos(
+      stockKey: stockKey,
+      jobs: jobs,
+      catalog: ref.watch(filesProvider).value ?? const <AppFile>[],
+    );
 
     return Container(
       padding: const EdgeInsets.all(AppSpacing.md),
@@ -353,8 +361,81 @@ class _StockCard extends ConsumerWidget {
               ],
             ),
           ),
+          const SizedBox(height: AppSpacing.sm),
+          AppTooltip(
+            message:
+                uploadedVideos.isEmpty
+                    ? 'Нет успешно загруженных видео'
+                    : 'CSV по загруженным видео на $name',
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed:
+                    uploadedVideos.isEmpty
+                        ? null
+                        : () => _exportCsv(context, uploadedVideos),
+                icon: const Icon(Icons.dataset_outlined, size: 16),
+                label: const Text('Экспорт CSV'),
+              ),
+            ),
+          ),
+          if (stockKey == 'shutterstock')
+            Text(
+              CsvMetadataService.shutterstockPortalHint,
+              style: TextStyle(fontSize: 11, color: palette.textMuted),
+            ),
         ],
       ),
+    );
+  }
+
+  Future<void> _exportCsv(BuildContext context, List<AppFile> files) async {
+    final profile =
+        stockKey == 'shutterstock'
+            ? StockCsvProfile.shutterstock
+            : StockCsvProfile.adobe;
+    final document = CsvMetadataService.exportStockCsv(profile, files);
+    if (!context.mounted) return;
+    if (document.parts.isEmpty) {
+      await _showReport(context, profile, const [], document.errors);
+      return;
+    }
+    try {
+      final location = await getSaveLocation(
+        suggestedName:
+            profile == StockCsvProfile.shutterstock
+                ? 'shutterstock.csv'
+                : 'adobe-stock.csv',
+      );
+      if (location == null || !context.mounted) return;
+      final paths = await CsvMetadataService.writeStockCsv(
+        document,
+        location.path,
+      );
+      if (!context.mounted) return;
+      await _showReport(context, profile, paths, document.errors);
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось сохранить CSV: $error')),
+      );
+    }
+  }
+
+  Future<void> _showReport(
+    BuildContext context,
+    StockCsvProfile profile,
+    List<String> paths,
+    List<StockCsvRowError> errors,
+  ) {
+    return showDialog<void>(
+      context: context,
+      builder:
+          (context) => _StockCsvReportDialog(
+            profile: profile,
+            paths: paths,
+            errors: errors,
+          ),
     );
   }
 }
@@ -546,6 +627,8 @@ class _JobRow extends ConsumerWidget {
     final palette = AppPalette.of(context);
     final queue = ref.read(uploadQueueProvider.notifier);
     final percent = (job.progress.clamp(0.0, 1.0) * 100).round();
+    final restartNote = videoRestartNote(job);
+    final transferLine = queue.uploadTransferLine(job.id);
     final (label, color) = switch (job.status) {
       UploadJobStatus.uploading => ('идёт $percent%', palette.selection),
       UploadJobStatus.paused => ('пауза', palette.warning),
@@ -554,24 +637,25 @@ class _JobRow extends ConsumerWidget {
       UploadJobStatus.cancelled => ('отменено', palette.textMuted),
       UploadJobStatus.pending => ('ждёт', palette.textMuted),
     };
+    final tooltip = uploadActionTooltip(job);
     final Widget? action = switch (job.status) {
       UploadJobStatus.uploading => IconButton(
-        tooltip: 'Пауза',
+        tooltip: tooltip,
         onPressed: () => queue.pauseJob(job.id),
         icon: const Icon(Icons.pause, size: 18),
       ),
       UploadJobStatus.paused => IconButton(
-        tooltip: 'Продолжить',
+        tooltip: tooltip,
         onPressed: () => queue.resumeJob(job.id),
         icon: const Icon(Icons.play_arrow, size: 18),
       ),
       UploadJobStatus.error => IconButton(
-        tooltip: 'Повторить',
+        tooltip: tooltip,
         onPressed: () => queue.retryJob(job.id),
         icon: const Icon(Icons.refresh, size: 18),
       ),
       UploadJobStatus.pending => IconButton(
-        tooltip: 'Убрать из очереди',
+        tooltip: tooltip,
         onPressed: () => queue.cancelJob(job.id),
         icon: const Icon(Icons.close, size: 18),
       ),
@@ -580,6 +664,13 @@ class _JobRow extends ConsumerWidget {
     final showProgress =
         job.status == UploadJobStatus.uploading ||
         job.status == UploadJobStatus.paused;
+    final showError =
+        job.status == UploadJobStatus.error && job.errorMessage != null;
+    // У видео на паузе шкала замирает на месте обрыва, а не крутится.
+    final progressValue =
+        job.status == UploadJobStatus.paused && restartNote != null
+            ? job.progress.clamp(0.0, 1.0)
+            : (job.progress <= 0 ? null : job.progress.clamp(0.0, 1.0));
 
     return ListTile(
       dense: true,
@@ -591,18 +682,35 @@ class _JobRow extends ConsumerWidget {
       ),
       subtitle: Text.rich(
         TextSpan(
-          style: TextStyle(fontSize: 12, color: palette.textMuted),
+          style: TextStyle(
+            fontSize: 12,
+            height: 1.35,
+            color: palette.textMuted,
+          ),
           children: [
             TextSpan(text: '${_stockName(job.stockKey)} · '),
             TextSpan(
               text: label,
               style: TextStyle(color: color, fontWeight: FontWeight.w600),
             ),
-            if (job.status == UploadJobStatus.error && job.errorMessage != null)
-              TextSpan(text: ' · ${job.errorMessage}'),
+            if (restartNote != null)
+              TextSpan(
+                text: ' · $restartNote',
+                style: TextStyle(color: color, fontWeight: FontWeight.w600),
+              ),
+            if (transferLine != null) TextSpan(text: '\n$transferLine'),
+            if (showError)
+              TextSpan(
+                text:
+                    restartNote != null
+                        ? '\n${job.errorMessage}'
+                        : ' · ${job.errorMessage}',
+              ),
           ],
         ),
-        maxLines: 1,
+        maxLines: transferLine != null || (restartNote != null && showError)
+            ? 2
+            : 1,
         overflow: TextOverflow.ellipsis,
       ),
       trailing: SizedBox(
@@ -613,17 +721,104 @@ class _JobRow extends ConsumerWidget {
             if (showProgress)
               Expanded(
                 child: LinearProgressIndicator(
-                  value:
-                      job.progress <= 0 ? null : job.progress.clamp(0.0, 1.0),
+                  value: progressValue,
                   color: color,
                   backgroundColor: palette.surfaceRaised,
-                  semanticsLabel: 'Прогресс ${job.filename}',
+                  semanticsLabel:
+                      restartNote == null
+                          ? 'Прогресс ${job.filename}'
+                          : 'Прогресс ${job.filename}, $restartNote',
                 ),
               ),
             if (action != null) action,
           ],
         ),
       ),
+    );
+  }
+}
+
+class _StockCsvReportDialog extends StatelessWidget {
+  const _StockCsvReportDialog({
+    required this.profile,
+    required this.paths,
+    required this.errors,
+  });
+
+  final StockCsvProfile profile;
+  final List<String> paths;
+  final List<StockCsvRowError> errors;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final shown = errors.take(30);
+    return AlertDialog(
+      title: Text('CSV для ${profile.label}'),
+      content: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (profile == StockCsvProfile.shutterstock) ...[
+                Text(
+                  CsvMetadataService.shutterstockPortalHint,
+                  style: TextStyle(fontSize: 12, color: palette.textMuted),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+              ],
+              Text(
+                paths.isEmpty
+                    ? 'Файл не создан: нет строк, которые проходят лимиты стока.'
+                    : 'Сохранено файлов: ${paths.length}.',
+                style: TextStyle(color: palette.text),
+              ),
+              for (final path in paths)
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.xs),
+                  child: SelectableText(
+                    path,
+                    style: TextStyle(fontSize: 12, color: palette.textMuted),
+                  ),
+                ),
+              if (errors.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  'Пропущенные строки: ${errors.length}',
+                  style: TextStyle(
+                    color: palette.text,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                for (final error in shown)
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.xs),
+                    child: Text(
+                      '${error.filename.isEmpty ? '(без имени)' : error.filename}: ${error.message}',
+                      style: TextStyle(fontSize: 12, color: palette.error),
+                    ),
+                  ),
+                if (errors.length > 30)
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.xs),
+                    child: Text(
+                      'И ещё ${errors.length - 30}.',
+                      style: TextStyle(fontSize: 12, color: palette.textMuted),
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Закрыть'),
+        ),
+      ],
     );
   }
 }

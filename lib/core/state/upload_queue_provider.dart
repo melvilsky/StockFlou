@@ -17,16 +17,23 @@ import '../services/upload/composite_upload_gateway.dart';
 import 'files_provider.dart';
 import 'settings_provider.dart';
 import '../services/upload/stock_upload_gateway.dart';
+import 'upload_queue_schedule.dart';
+
+export 'upload_queue_schedule.dart';
 
 final stockUploadGatewayProvider = Provider<StockUploadGateway>(
   (ref) => const CompositeUploadGateway(),
 );
 
 /// Задание, прерванное закрытием приложения, возвращается в очередь.
-UploadJob resetInterruptedJob(UploadJob job) =>
-    job.status == UploadJobStatus.uploading
-        ? job.copyWith(status: UploadJobStatus.pending, progress: 0)
-        : job;
+/// Прогресс остаётся у обоих протоколов: по нему повтор докачивает файл.
+UploadJob resetInterruptedJob(UploadJob job) {
+  if (job.status != UploadJobStatus.uploading) return job;
+  return job.copyWith(
+    status: UploadJobStatus.pending,
+    progress: progressWhenUploadStops(job),
+  );
+}
 
 String uploadSlot(String stockKey, String fileId) => '$stockKey|$fileId';
 
@@ -116,6 +123,44 @@ List<UploadJob> unresolvedErrors(List<UploadJob> jobs) {
 }
 
 class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
+  final Map<String, int> _fileBytes = {};
+  final Map<String, UploadRateSample> _rates = {};
+
+  /// Размер и скорость текущей передачи. Только для статуса «идёт», в БД нет.
+  String? uploadTransferLine(String jobId) {
+    final job = _findById(jobId);
+    if (job == null || job.status != UploadJobStatus.uploading) return null;
+    final total = _fileBytes[jobId];
+    if (total == null || total <= 0) return null;
+    final line = formatUploadTransferLine(
+      progress: job.progress,
+      totalBytes: total,
+      bytesPerSecond: _rates[jobId]?.bytesPerSecond ?? 0,
+    );
+    return line.isEmpty ? null : line;
+  }
+
+  void _rememberFileSize(String jobId, int bytes) {
+    _fileBytes[jobId] = bytes;
+    _rates.remove(jobId);
+  }
+
+  void _observeProgress(String jobId, double progress) {
+    final total = _fileBytes[jobId];
+    if (total == null || total <= 0) return;
+    _rates[jobId] = advanceUploadRate(
+      previous: _rates[jobId],
+      progress: progress,
+      totalBytes: total,
+      nowMs: DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  void _dropTransfer(String jobId) {
+    _fileBytes.remove(jobId);
+    _rates.remove(jobId);
+  }
+
   bool _processing = false;
 
   @override
@@ -218,9 +263,6 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
     if (_processing) return;
     _processing = true;
 
-    // Define concurrency limit (e.g., max 3 simultaneous uploads)
-    const maxConcurrentJobs = 3;
-
     try {
       final before = state.value ?? const <UploadJob>[];
       final cleaned = cancelSupersededPending(before);
@@ -231,83 +273,57 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
         }
       }
 
-      while (true) {
-        final jobs = state.value ?? [];
+      final jobs = state.value ?? const <UploadJob>[];
+      final starting = selectJobsToStart(jobs);
+      if (starting.isEmpty) return;
 
-        // Count how many are currently uploading
-        final currentlyUploading =
-            jobs.where((j) => j.status == UploadJobStatus.uploading).length;
-
-        // If we are already at capacity, stop attempting to start new ones.
-        // We will trigger processQueue again when one finishes.
-        if (currentlyUploading >= maxConcurrentJobs) {
-          break;
-        }
-
-        // Find the next pending job
-        final next = jobs.firstWhere(
-          (job) => job.status == UploadJobStatus.pending,
-          // null if none left
-          orElse:
-              () => const UploadJob(
-                id: '',
-                fileId: '',
-                filePath: '',
-                filename: '',
-                stockKey: '',
-                protocol: UploadProtocol.sftp,
-                createdAt: 0,
-                updatedAt: 0,
-              ),
-        );
-
-        if (next.id.isEmpty) {
-          // No more pending jobs
-          break;
-        }
-
-        // Synchronously update the state to prevent picking up the same job in the next loop iteration
-        final currentJobs = List.of(state.value ?? <UploadJob>[]);
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final currentJobs = List<UploadJob>.of(jobs);
+      final launched = <UploadJob>[];
+      for (final next in starting) {
         final idx = currentJobs.indexWhere((j) => j.id == next.id);
-        if (idx != -1) {
-          final uploadingJob = next.copyWith(
-            status: UploadJobStatus.uploading,
-            progress: 0.05,
-            errorMessage: null,
-            updatedAt: DateTime.now().millisecondsSinceEpoch,
-          );
-          currentJobs[idx] = uploadingJob;
-          state = AsyncData(currentJobs);
-
-          // We do NOT await _runJob here. We fire and let it spin up concurrently
-          // up to the limit of our while loop check.
-          unawaited(_runJob(uploadingJob));
-        } else {
-          break;
-        }
+        if (idx == -1) continue;
+        // Выше стартовых 5 % — повтор той же задачи, цифру не сбрасываем.
+        final resume = uploadShouldResume(next.progress);
+        final uploadingJob = next.copyWith(
+          status: UploadJobStatus.uploading,
+          progress: resume ? next.progress : uploadResumeProgressFloor,
+          errorMessage: null,
+          updatedAt: now,
+        );
+        currentJobs[idx] = uploadingJob;
+        launched.add(uploadingJob);
+      }
+      if (launched.isEmpty) return;
+      state = AsyncData(currentJobs);
+      for (final uploadingJob in launched) {
+        unawaited(_runJob(uploadingJob));
       }
     } finally {
-      // Free the processing lock so future triggers can check the queue again
       _processing = false;
     }
   }
 
   Future<void> pauseJob(String jobId) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
     await _patchJob(
       jobId,
       (job) => job.copyWith(
         status: UploadJobStatus.paused,
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        progress: progressWhenUploadStops(job),
+        updatedAt: now,
       ),
     );
   }
 
   Future<void> resumeJob(String jobId) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
     await _patchJob(
       jobId,
       (job) => job.copyWith(
         status: UploadJobStatus.pending,
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
+        progress: progressWhenUploadStops(job),
+        updatedAt: now,
       ),
     );
     unawaited(processQueue());
@@ -328,7 +344,7 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
       jobId,
       (job) => job.copyWith(
         status: UploadJobStatus.pending,
-        progress: 0,
+        progress: progressWhenUploadStops(job),
         errorMessage: null,
         updatedAt: DateTime.now().millisecondsSinceEpoch,
       ),
@@ -372,7 +388,14 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
     final after = [
       for (final job in before)
         job.stockKey == stockKey && job.status == from
-            ? job.copyWith(status: to, updatedAt: now)
+            ? job.copyWith(
+              status: to,
+              progress:
+                  to == UploadJobStatus.pending
+                      ? progressWhenUploadStops(job)
+                      : job.progress,
+              updatedAt: now,
+            )
             : job,
     ];
     state = AsyncData(after);
@@ -416,6 +439,16 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
 
     try {
       await _ensureMetadataOnDisk(uploading);
+      var fileBytes = 0;
+      try {
+        fileBytes = await File(uploading.filePath).length();
+      } catch (_) {
+        fileBytes = 0;
+      }
+      if (_findById(uploading.id)?.status == UploadJobStatus.uploading) {
+        _rememberFileSize(uploading.id, fileBytes);
+        _refreshQueueUi();
+      }
       final gateway = ref.read(stockUploadGatewayProvider);
       await for (final event in gateway.upload(
         job: uploading,
@@ -425,6 +458,7 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
         if (current == null || current.status != UploadJobStatus.uploading) {
           return;
         }
+        _observeProgress(uploading.id, event.progress);
         await _replace(
           current.copyWith(
             progress: event.progress,
@@ -544,11 +578,26 @@ class UploadQueueNotifier extends AsyncNotifier<List<UploadJob>> {
 
   Future<void> _replace(UploadJob updated) async {
     final jobs = state.value ?? [];
+    UploadJob? previous;
+    for (final item in jobs) {
+      if (item.id == updated.id) {
+        previous = item;
+        break;
+      }
+    }
     state = AsyncData([
       for (final item in jobs)
         if (item.id == updated.id) updated else item,
     ]);
+    if (updated.status != UploadJobStatus.uploading) _dropTransfer(updated.id);
+    if (previous != null && !shouldPersistUploadJob(previous, updated)) return;
     await DatabaseHelper.instance.updateUploadJob(updated);
+  }
+
+  void _refreshQueueUi() {
+    final jobs = state.value;
+    if (jobs == null) return;
+    state = AsyncData(List<UploadJob>.of(jobs));
   }
 }
 

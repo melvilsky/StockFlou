@@ -33,6 +33,7 @@ import '../../organization_search/application/organization_search_providers.dart
 import 'video_player_widget.dart';
 import '../../../core/state/workspaces_provider.dart';
 import '../../../models/app_file.dart';
+import '../../../models/video_tech_info.dart';
 import '../../../models/generation_options.dart';
 import '../../../models/workflow_status.dart';
 import '../domain/generation_tags.dart';
@@ -380,6 +381,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
   final _keywordsController = TextEditingController();
   final _descriptionController = TextEditingController();
   final _contextController = TextEditingController();
+  int? _adobeCategory;
+  List<String> _shutterstockCategories = const [];
 
   /// Есть несохранённые изменения метаданных у выбранного файла.
   bool _metadataDirty = false;
@@ -517,6 +520,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
               editorialCountry: editorialSnapshot.country,
               editorialDate: editorialSnapshot.date?.millisecondsSinceEpoch,
               tags: baseTags,
+              adobeCategory: _adobeCategory,
+              shutterstockCategories: List<String>.of(_shutterstockCategories),
             )
             : AppFile(
               // Переиспользуем существующий id по пути, если он есть, иначе создаем новый
@@ -533,6 +538,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
               workflowStatus: WorkflowStatus.newFile,
               createdAt: DateTime.now().millisecondsSinceEpoch,
               tags: baseTags,
+              adobeCategory: _adobeCategory,
+              shutterstockCategories: List<String>.of(_shutterstockCategories),
             );
 
     // Немедленно фиксируем в in-memory snapshot ДО любого await:
@@ -1248,17 +1255,13 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       final draft = _inMemoryDrafts[path]!;
       _selectedExistingFile = draft;
       _selectedLocalInspectorFile = null;
-      _titleController.text = draft.metadataTitle ?? '';
-      _keywordsController.text = draft.metadataKeywords ?? '';
-      _descriptionController.text = draft.metadataDescription ?? '';
+      _showInspectorFile(draft);
       _metadataDirty = false;
       ref.read(editorialStateProvider.notifier).syncFromFile(draft);
     } else if (existing != null) {
       _selectedExistingFile = existing;
       _selectedLocalInspectorFile = null;
-      _titleController.text = existing.metadataTitle ?? '';
-      _keywordsController.text = existing.metadataKeywords ?? '';
-      _descriptionController.text = existing.metadataDescription ?? '';
+      _showInspectorFile(existing);
       _metadataDirty = false;
       // Sync editorial state via provider
       ref.read(editorialStateProvider.notifier).syncFromFile(existing);
@@ -1342,9 +1345,19 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     _syncGridSelectionToProvider();
   }
 
+  void _showInspectorFile(AppFile file) {
+    _titleController.text = file.metadataTitle ?? '';
+    _keywordsController.text = file.metadataKeywords ?? '';
+    _descriptionController.text = file.metadataDescription ?? '';
+    _adobeCategory = file.adobeCategory;
+    _shutterstockCategories = List<String>.of(file.shutterstockCategories);
+  }
+
   void _clearResults() {
     _titleController.clear();
     _keywordsController.clear();
+    _adobeCategory = null;
+    _shutterstockCategories = const [];
   }
 
   Future<void> _generateAI() async {
@@ -1488,6 +1501,10 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
                     existingFile?.createdAt ??
                     DateTime.now().millisecondsSinceEpoch,
                 tags: updatedTags,
+                adobeCategory: _adobeCategory,
+                shutterstockCategories: List<String>.of(
+                  _shutterstockCategories,
+                ),
               );
 
       bool stillViewingTarget() {
@@ -1918,6 +1935,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
           editorialCountry: editorial.country,
           editorialDate: editorial.date?.millisecondsSinceEpoch,
           workflowStatus: WorkflowStatus.readyToUpload,
+          adobeCategory: _adobeCategory,
+          shutterstockCategories: List<String>.of(_shutterstockCategories),
         );
         await ref.read(filesProvider.notifier).updateFile(updated);
         final fileExists = File(updated.path).existsSync();
@@ -1958,6 +1977,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
           editorialDate: editorial.date?.millisecondsSinceEpoch,
           workflowStatus: WorkflowStatus.readyToUpload,
           createdAt: DateTime.now().millisecondsSinceEpoch,
+          adobeCategory: _adobeCategory,
+          shutterstockCategories: List<String>.of(_shutterstockCategories),
         );
         await ref.read(filesProvider.notifier).addFile(newFile);
         if (!AppConstants.isVideo(path) && File(path).existsSync()) {
@@ -2100,7 +2121,8 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
 
           final AppFile updated;
           if (existing != null) {
-            updated = existing.copyWith(
+            // null у Adobe стирает значение, поэтому без флага аргумент не передаём.
+            var next = existing.copyWith(
               metadataTitle: title,
               metadataKeywords: keywords,
               metadataDescription: description,
@@ -2111,6 +2133,17 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
               workflowStatus: WorkflowStatus.readyToUpload,
               tags: tags,
             );
+            if (request.adobeTouched) {
+              next = next.copyWith(adobeCategory: request.adobeCategory);
+            }
+            if (request.shutterstockTouched) {
+              next = next.copyWith(
+                shutterstockCategories: List<String>.of(
+                  request.shutterstockCategories,
+                ),
+              );
+            }
+            updated = next;
             await ref.read(filesProvider.notifier).updateFile(updated);
           } else {
             updated = AppFile(
@@ -2127,6 +2160,12 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
               workflowStatus: WorkflowStatus.readyToUpload,
               createdAt: DateTime.now().millisecondsSinceEpoch,
               tags: tags,
+              adobeCategory:
+                  request.adobeTouched ? request.adobeCategory : null,
+              shutterstockCategories:
+                  request.shutterstockTouched
+                      ? List<String>.of(request.shutterstockCategories)
+                      : const [],
             );
             await ref.read(filesProvider.notifier).addFile(updated);
             if (mounted) {
@@ -2241,6 +2280,27 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     );
   }
 
+  bool _isVideoForQc(AppFile file) =>
+      AppConstants.isVideo(file.path) || AppConstants.isVideo(file.filename);
+
+  Future<VideoTechInfo?> _readVideoTechForQc(AppFile file) {
+    if (!_isVideoForQc(file)) return Future<VideoTechInfo?>.value();
+    return MetadataService.readVideoTechInfo(filePath: file.path);
+  }
+
+  Future<QcReport> _qcReport(
+    QcChecker checker,
+    AppFile file,
+    String stockKey,
+    Map<String, Future<VideoTechInfo?>> techByFileId,
+  ) async {
+    final tech = await techByFileId.putIfAbsent(
+      file.id,
+      () => _readVideoTechForQc(file),
+    );
+    return checker.validateFile(file, stockKey, videoTech: tech);
+  }
+
   /// Запускает существующую QC-проверку для выбранных файлов из базы.
   Future<void> _runQcForSelection() async {
     final dbFiles = ref.read(filesProvider).value ?? const <AppFile>[];
@@ -2259,9 +2319,10 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     }
     final checker = QcChecker();
     final reports = <String, QcReport>{};
+    final techByFileId = <String, Future<VideoTechInfo?>>{};
     for (final stockKey in stocks) {
       for (final file in selected) {
-        final report = checker.validateFile(file, stockKey);
+        final report = await _qcReport(checker, file, stockKey, techByFileId);
         if (!report.isClean) reports[file.id] = report;
       }
     }
@@ -2300,6 +2361,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     final queueNotifier = ref.read(uploadQueueProvider.notifier);
     final settings = ref.read(settingsProvider).value;
     final lines = <String>[];
+    final techByFileId = <String, Future<VideoTechInfo?>>{};
     var totalAdded = 0;
     for (final stockKey in stocks) {
       final stockName = _uploadStockName(stockKey);
@@ -2316,7 +2378,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       final checker = QcChecker();
       final reports = <String, QcReport>{};
       for (final file in candidates) {
-        final report = checker.validateFile(file, stockKey);
+        final report = await _qcReport(checker, file, stockKey, techByFileId);
         if (!report.isClean) reports[file.id] = report;
       }
       if (reports.isNotEmpty) {
@@ -2389,6 +2451,9 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
     final cities = <String>{};
     final countries = <String>{};
     final dates = <int?>{};
+    final adobeValues = <int?>{};
+    final shutterstockKeys = <String>{};
+    List<String> onlyShutterstock = const [];
     for (final path in paths) {
       final file = byPath[path];
       titles.add(file?.metadataTitle?.trim() ?? '');
@@ -2399,6 +2464,12 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       cities.add(file?.editorialCity ?? '');
       countries.add(file?.editorialCountry ?? '');
       dates.add(file?.editorialDate);
+      adobeValues.add(file?.adobeCategory);
+      final categories = file?.shutterstockCategories ?? const <String>[];
+      if (shutterstockKeys.add(categories.join('\u0001')) &&
+          shutterstockKeys.length == 1) {
+        onlyShutterstock = categories;
+      }
     }
     String? commonString(Set<String> values) =>
         values.length == 1 && values.first.isNotEmpty ? values.first : null;
@@ -2425,6 +2496,11 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
           rawDate == null ? null : DateTime.fromMillisecondsSinceEpoch(rawDate),
       aiMixed: ais.length > 1,
       aiCommon: ais.length == 1 && ais.first,
+      adobeMixed: adobeValues.length > 1,
+      adobeCommon: adobeValues.length == 1 ? adobeValues.single : null,
+      shutterstockMixed: shutterstockKeys.length > 1,
+      shutterstockCommon:
+          shutterstockKeys.length == 1 ? onlyShutterstock : const [],
     );
   }
 
@@ -3144,10 +3220,7 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
               if (i == 0) {
                 _selectedExistingFile = existingFile;
                 _selectedLocalInspectorFile = null;
-                _titleController.text = existingFile.metadataTitle ?? '';
-                _keywordsController.text = existingFile.metadataKeywords ?? '';
-                _descriptionController.text =
-                    existingFile.metadataDescription ?? '';
+                _showInspectorFile(existingFile);
               }
             } else {
               final newFile = File(path);
@@ -3495,6 +3568,20 @@ class _GenerationScreenState extends ConsumerState<GenerationScreen>
       titleController: _titleController,
       descriptionController: _descriptionController,
       keywordsController: _keywordsController,
+      adobeCategory: _adobeCategory,
+      shutterstockCategories: _shutterstockCategories,
+      onAdobeCategoryChanged: (value) {
+        setState(() {
+          _adobeCategory = value;
+          _metadataDirty = true;
+        });
+      },
+      onShutterstockCategoriesChanged: (value) {
+        setState(() {
+          _shutterstockCategories = List<String>.of(value);
+          _metadataDirty = true;
+        });
+      },
       metadataDirty: _metadataDirty,
       isBusy: _isLoading,
       isSaving: _isSaving,

@@ -16,10 +16,11 @@ void main() {
     updatedAt: 0,
   );
 
-  test('interrupted upload returns to the queue after restart', () {
+  test('interrupted upload returns to the queue and keeps progress', () {
     final restored = resetInterruptedJob(job(UploadJobStatus.uploading));
     expect(restored.status, UploadJobStatus.pending);
-    expect(restored.progress, 0);
+    expect(restored.progress, 0.4);
+    expect(uploadShouldResume(restored.progress), isTrue);
   });
 
   test('other statuses are left untouched', () {
@@ -27,26 +28,29 @@ void main() {
     expect(identical(resetInterruptedJob(paused), paused), isTrue);
   });
 
-  test('older pending duplicates are cancelled, re-queue after success stays', () {
-    UploadJob at(String id, UploadJobStatus status, int createdAt) =>
-        job(status).let(id, createdAt);
-    final result = cancelSupersededPending([
-      at('new', UploadJobStatus.success, 3),
-      at('dup', UploadJobStatus.pending, 2),
-      at('old', UploadJobStatus.pending, 1),
-    ]);
-    expect(result.map((j) => j.status), [
-      UploadJobStatus.success,
-      UploadJobStatus.cancelled,
-      UploadJobStatus.cancelled,
-    ]);
+  test(
+    'older pending duplicates are cancelled, re-queue after success stays',
+    () {
+      UploadJob at(String id, UploadJobStatus status, int createdAt) =>
+          job(status).let(id, createdAt);
+      final result = cancelSupersededPending([
+        at('new', UploadJobStatus.success, 3),
+        at('dup', UploadJobStatus.pending, 2),
+        at('old', UploadJobStatus.pending, 1),
+      ]);
+      expect(result.map((j) => j.status), [
+        UploadJobStatus.success,
+        UploadJobStatus.cancelled,
+        UploadJobStatus.cancelled,
+      ]);
 
-    final requeued = cancelSupersededPending([
-      at('again', UploadJobStatus.pending, 5),
-      at('done', UploadJobStatus.success, 3),
-    ]);
-    expect(requeued.first.status, UploadJobStatus.pending);
-  });
+      final requeued = cancelSupersededPending([
+        at('again', UploadJobStatus.pending, 5),
+        at('done', UploadJobStatus.success, 3),
+      ]);
+      expect(requeued.first.status, UploadJobStatus.pending);
+    },
+  );
 
   test('error counts only while the file has no newer upload', () {
     UploadJob at(String id, UploadJobStatus status, int createdAt) =>
@@ -102,11 +106,9 @@ void main() {
     expect(first[5].filePath, original);
     expect(first[6].filePath, '/keep/a.jpg');
 
-    final second = relocateQueuedJobs(
-      first,
-      {'/mid/sunset copy.jpg': '/new/album.jpg'},
-      updatedAt: 10,
-    );
+    final second = relocateQueuedJobs(first, {
+      '/mid/sunset copy.jpg': '/new/album.jpg',
+    }, updatedAt: 10);
     expect(second[0].filePath, '/new/album.jpg');
     expect(second[0].filename, 'album.jpg');
     expect(second[1].filePath, '/new/album.jpg');
@@ -114,7 +116,10 @@ void main() {
     expect(second[3].filePath, original);
     expect(second[4].filePath, original);
     expect(second[5].filePath, original);
-    expect(identical(relocateQueuedJobs(second, {'/missing': '/x'}), second), isTrue);
+    expect(
+      identical(relocateQueuedJobs(second, {'/missing': '/x'}), second),
+      isTrue,
+    );
   });
 }
 
