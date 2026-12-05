@@ -1,10 +1,84 @@
+import 'dart:convert';
 import 'dart:io';
+
 import 'package:csv/csv.dart';
 
 import '../../models/app_file.dart';
 import '../../models/csv_import_plan.dart';
+import '../../models/upload_job.dart';
+import '../constants/app_constants.dart';
+
+/// Профиль CSV, который принимает портал стока.
+enum StockCsvProfile {
+  adobe('Adobe Stock'),
+  shutterstock('Shutterstock');
+
+  const StockCsvProfile(this.label);
+  final String label;
+}
+
+/// Строка, которая не попала в CSV стока.
+class StockCsvRowError {
+  const StockCsvRowError({required this.filename, required this.reasons});
+
+  final String filename;
+  final List<String> reasons;
+
+  String get message => reasons.join('; ');
+}
+
+/// Готовые части CSV и строки, отсеянные лимитами.
+class StockCsvDocument {
+  const StockCsvDocument({required this.parts, required this.errors});
+
+  /// Каждая часть — отдельный CSV (заголовок + строки), UTF-8, RFC 4180.
+  final List<String> parts;
+  final List<StockCsvRowError> errors;
+}
 
 class CsvMetadataService {
+  // Лимиты общие с QcChecker — единый источник в AppConstants.
+  static const int maxStockCsvRows = AppConstants.csvMaxRowsPerFile;
+  static const int maxStockCsvBytes = AppConstants.csvMaxFileBytes;
+
+  static const int adobeMaxFilename = AppConstants.adobeMaxFilenameLength;
+  static const int adobeMaxTitle = AppConstants.adobeMaxTitleLength;
+  static const int adobeMinKeywords = AppConstants.adobeMinKeywords;
+  static const int adobeMaxKeywords = AppConstants.maxKeywords;
+
+  static const int shutterstockMinDescription =
+      AppConstants.shutterstockMinDescriptionLength;
+  static const int shutterstockMaxDescription =
+      AppConstants.shutterstockMaxDescriptionLength;
+  static const int shutterstockMinKeywords = AppConstants.shutterstockMinKeywords;
+  static const int shutterstockMaxKeywords = AppConstants.maxKeywords;
+
+  static const List<String> adobeColumns = [
+    'Filename',
+    'Title',
+    'Keywords',
+    'Category',
+    'Releases',
+  ];
+
+  static const List<String> shutterstockColumns = [
+    'Filename',
+    'Description',
+    'Keywords',
+    'Categories',
+    'Illustration',
+    'Mature Content',
+    'Editorial',
+  ];
+
+  /// Показывается рядом с экспортом Shutterstock: по FTPS уходит только видео,
+  /// CSV прикладывается в портале позже.
+  static const String shutterstockPortalHint =
+      'CSV загружается в портале Shutterstock после того, как видео '
+      'появятся в «Not Yet Submitted». По FTPS уходят только видео.';
+
+  static const _stockCsv = ListToCsvConverter();
+
   /// Заголовки колонок CSV в фиксированном порядке.
   ///
   /// Первые семь колонок — исторический формат StockFlow, [Description] и
@@ -573,6 +647,230 @@ class CsvMetadataService {
 
     return rows.where((r) => r.any((v) => v.isNotEmpty)).toList();
   }
+
+  /// Ключевые слова из строки каталога: запятая — разделитель, пустые отбрасываются.
+  static List<String> keywordsOf(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    return [
+      for (final part in raw.split(','))
+        if (part.trim().isNotEmpty) part.trim(),
+    ];
+  }
+
+  /// CSV для портала стока. Строки вне лимитов попадают в [StockCsvDocument.errors],
+  /// а не обрезаются. Большой набор режется на части по 5000 строк и 1 МБ.
+  static StockCsvDocument exportStockCsv(
+    StockCsvProfile profile,
+    List<AppFile> files,
+  ) {
+    final columns = switch (profile) {
+      StockCsvProfile.adobe => adobeColumns,
+      StockCsvProfile.shutterstock => shutterstockColumns,
+    };
+    final headerLine = _csvLine(columns);
+    final headerBytes = utf8.encode(headerLine).length;
+    final errors = <StockCsvRowError>[];
+    final rowLines = <String>[];
+
+    for (final file in files) {
+      final built = _stockRow(profile, file);
+      final cells = built.cells;
+      if (cells == null) {
+        errors.add(
+          StockCsvRowError(filename: file.filename, reasons: built.errors),
+        );
+        continue;
+      }
+      final line = _csvLine(cells);
+      if (headerBytes + 2 + utf8.encode(line).length > maxStockCsvBytes) {
+        errors.add(
+          StockCsvRowError(
+            filename: file.filename,
+            reasons: const ['Строка не помещается в CSV размером 1 МБ'],
+          ),
+        );
+        continue;
+      }
+      rowLines.add(line);
+    }
+
+    return StockCsvDocument(
+      parts: _splitStockLines(headerLine, rowLines),
+      errors: errors,
+    );
+  }
+
+  /// Пишет части рядом с [outputPath]: первый файл — выбранное имя,
+  /// следующие — `имя-2.csv`, `имя-3.csv`.
+  static Future<List<String>> writeStockCsv(
+    StockCsvDocument document,
+    String outputPath,
+  ) async {
+    final paths = stockCsvPartPaths(outputPath, document.parts.length);
+    for (var i = 0; i < paths.length; i++) {
+      await File(paths[i]).writeAsString(document.parts[i], encoding: utf8);
+    }
+    return paths;
+  }
+
+  static List<String> stockCsvPartPaths(String outputPath, int partCount) {
+    if (partCount <= 0) return const [];
+    if (partCount == 1) return [outputPath];
+    final separator = outputPath.lastIndexOf(Platform.pathSeparator);
+    final dot = outputPath.lastIndexOf('.');
+    final hasExtension = dot > separator && dot < outputPath.length - 1;
+    final base = hasExtension ? outputPath.substring(0, dot) : outputPath;
+    final extension = hasExtension ? outputPath.substring(dot) : '';
+    return [
+      outputPath,
+      for (var part = 2; part <= partCount; part++) '$base-$part$extension',
+    ];
+  }
+
+  /// Успешно загруженные видео одного стока, по одному разу, в порядке загрузки.
+  /// Метаданные берутся из каталога; если файла уже нет — из задания очереди.
+  static List<AppFile> filesForSuccessfulStockVideos({
+    required String stockKey,
+    required List<UploadJob> jobs,
+    required List<AppFile> catalog,
+  }) {
+    final uploaded = [
+      for (final job in jobs)
+        if (job.stockKey == stockKey &&
+            job.status == UploadJobStatus.success &&
+            (AppConstants.isVideo(job.filePath) ||
+                AppConstants.isVideo(job.filename)))
+          job,
+    ]..sort((a, b) {
+      final byTime = a.updatedAt.compareTo(b.updatedAt);
+      if (byTime != 0) return byTime;
+      return a.id.compareTo(b.id);
+    });
+
+    final byId = <String, AppFile>{for (final file in catalog) file.id: file};
+    final byPath = <String, AppFile>{
+      for (final file in catalog) file.path: file,
+    };
+    final seen = <String>{};
+    final result = <AppFile>[];
+    for (final job in uploaded) {
+      if (!seen.add(job.fileId)) continue;
+      result.add(
+        byId[job.fileId] ??
+            byPath[job.filePath] ??
+            AppFile(
+              id: job.fileId,
+              path: job.filePath,
+              filename: job.filename,
+              createdAt: job.createdAt,
+            ),
+      );
+    }
+    return result;
+  }
+
+  static String _csvLine(List<String> fields) => _stockCsv.convert([fields]);
+
+  static _StockRow _stockRow(StockCsvProfile profile, AppFile file) {
+    final keywords = keywordsOf(file.metadataKeywords);
+    final errors = <String>[];
+    if (file.filename.isEmpty) {
+      errors.add('Пустой Filename');
+    }
+    switch (profile) {
+      case StockCsvProfile.adobe:
+        if (file.filename.length > adobeMaxFilename) {
+          errors.add(
+            'Filename длиннее $adobeMaxFilename символов '
+            '(${file.filename.length})',
+          );
+        }
+        final title = (file.metadataTitle ?? '').trim();
+        if (title.length > adobeMaxTitle) {
+          errors.add('Title длиннее $adobeMaxTitle символов (${title.length})');
+        }
+        if (keywords.length < adobeMinKeywords ||
+            keywords.length > adobeMaxKeywords) {
+          errors.add(
+            'Ключевых слов ${keywords.length}, нужно '
+            '$adobeMinKeywords–$adobeMaxKeywords',
+          );
+        }
+        if (errors.isNotEmpty) return _StockRow(null, errors);
+        // shortcut: Releases пустой, в каталоге нет имён релизов.
+        return _StockRow([
+          file.filename,
+          title,
+          keywords.join(','),
+          file.adobeCategory?.toString() ?? '',
+          '',
+        ], const []);
+      case StockCsvProfile.shutterstock:
+        final description = (file.metadataDescription ?? '').trim();
+        if (description.length < shutterstockMinDescription ||
+            description.length > shutterstockMaxDescription) {
+          errors.add(
+            'Description: ${description.length} символов, нужно '
+            '$shutterstockMinDescription–$shutterstockMaxDescription',
+          );
+        }
+        if (keywords.length < shutterstockMinKeywords ||
+            keywords.length > shutterstockMaxKeywords) {
+          errors.add(
+            'Ключевых слов ${keywords.length}, нужно '
+            '$shutterstockMinKeywords–$shutterstockMaxKeywords',
+          );
+        }
+        if (errors.isNotEmpty) return _StockRow(null, errors);
+        // shortcut: Mature Content всегда no, отдельного поля в каталоге нет.
+        return _StockRow([
+          file.filename,
+          description,
+          keywords.join(','),
+          file.shutterstockCategories.join(','),
+          'no',
+          'no',
+          file.isEditorial ? 'yes' : 'no',
+        ], const []);
+    }
+  }
+
+  static List<String> _splitStockLines(String headerLine, List<String> rows) {
+    if (rows.isEmpty) return const [];
+    final headerBytes = utf8.encode(headerLine).length;
+    final rowBytes = [for (final row in rows) utf8.encode(row).length];
+    final parts = <String>[];
+    var index = 0;
+    while (index < rows.length) {
+      final chunk = StringBuffer(headerLine);
+      var bytes = headerBytes;
+      var count = 0;
+      while (index < rows.length && count < maxStockCsvRows) {
+        final next = rowBytes[index] + 2;
+        if (bytes + next > maxStockCsvBytes) break;
+        chunk
+          ..write('\r\n')
+          ..write(rows[index]);
+        bytes += next;
+        count++;
+        index++;
+      }
+      if (count == 0) {
+        // Строка уже проверена на 1 МБ; сдвиг не даёт зациклиться.
+        index++;
+        continue;
+      }
+      parts.add(chunk.toString());
+    }
+    return parts;
+  }
+}
+
+class _StockRow {
+  const _StockRow(this.cells, this.errors);
+
+  final List<String>? cells;
+  final List<String> errors;
 }
 
 /// Результат одной операции над строкой CSV: файл либо причина пропуска.

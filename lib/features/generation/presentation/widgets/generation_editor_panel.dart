@@ -1,8 +1,13 @@
+import 'dart:async';
+
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/services/csv_metadata_service.dart';
 import '../../../../core/state/files_provider.dart';
 import '../../../../core/state/settings_provider.dart';
 import '../../../../core/state/upload_queue_provider.dart';
@@ -51,6 +56,13 @@ class BatchEditRequest {
   /// `null` — не трогать тег AI.
   final bool? aiTag;
 
+  /// Пока флаг выключен, категорию в `copyWith` не передают:
+  /// `null` у Adobe стирает значение.
+  final bool adobeTouched;
+  final int? adobeCategory;
+  final bool shutterstockTouched;
+  final List<String> shutterstockCategories;
+
   const BatchEditRequest({
     this.titleTouched = false,
     this.title = '',
@@ -67,6 +79,10 @@ class BatchEditRequest {
     this.countryTouched = false,
     this.dateTouched = false,
     this.aiTag,
+    this.adobeTouched = false,
+    this.adobeCategory,
+    this.shutterstockTouched = false,
+    this.shutterstockCategories = const [],
   });
 
   bool get hasChanges =>
@@ -79,7 +95,9 @@ class BatchEditRequest {
       cityTouched ||
       countryTouched ||
       dateTouched ||
-      aiTag != null;
+      aiTag != null ||
+      adobeTouched ||
+      shutterstockTouched;
 }
 
 /// Общие и различные значения выделения для полей редактора.
@@ -100,6 +118,10 @@ class BatchFieldInfo {
   final DateTime? dateCommon;
   final bool aiMixed;
   final bool aiCommon;
+  final bool adobeMixed;
+  final int? adobeCommon;
+  final bool shutterstockMixed;
+  final List<String> shutterstockCommon;
 
   const BatchFieldInfo({
     required this.count,
@@ -118,6 +140,10 @@ class BatchFieldInfo {
     required this.dateCommon,
     required this.aiMixed,
     required this.aiCommon,
+    this.adobeMixed = false,
+    this.adobeCommon,
+    this.shutterstockMixed = false,
+    this.shutterstockCommon = const [],
   });
 
   static const empty = BatchFieldInfo(
@@ -154,6 +180,10 @@ class GenerationEditorPanel extends ConsumerStatefulWidget {
   final TextEditingController titleController;
   final TextEditingController descriptionController;
   final TextEditingController keywordsController;
+  final int? adobeCategory;
+  final List<String> shutterstockCategories;
+  final ValueChanged<int?>? onAdobeCategoryChanged;
+  final ValueChanged<List<String>>? onShutterstockCategoriesChanged;
   final bool metadataDirty;
   final bool isBusy;
   final bool isSaving;
@@ -191,6 +221,10 @@ class GenerationEditorPanel extends ConsumerStatefulWidget {
     required this.titleController,
     required this.descriptionController,
     required this.keywordsController,
+    this.adobeCategory,
+    this.shutterstockCategories = const [],
+    this.onAdobeCategoryChanged,
+    this.onShutterstockCategoriesChanged,
     required this.metadataDirty,
     required this.isBusy,
     required this.isSaving,
@@ -243,10 +277,30 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
   bool? _editorialMode;
   bool? _aiMode;
   DateTime? _editorialDate;
+  bool _stockCsvExporting = false;
+  bool _categoriesExpanded = false;
+  bool _adobeTouched = false;
+  bool _adobeCleared = false;
+  int? _batchAdobeCategory;
+  bool _shutterstockTouched = false;
+  bool _shutterstockCleared = false;
+  List<String> _batchShutterstock = const [];
 
   bool get _isSingle => widget.selectedPaths.length == 1;
 
   bool get _isBatch => widget.selectedPaths.length > 1;
+
+  int? get _adobeValue =>
+      _isSingle ? widget.adobeCategory : _batchAdobeCategory;
+
+  bool get _adobeMixed =>
+      _isBatch && !_adobeTouched && widget.batchInfo.adobeMixed;
+
+  List<String> get _shutterstockValue =>
+      _isSingle ? widget.shutterstockCategories : _batchShutterstock;
+
+  bool get _shutterstockMixed =>
+      _isBatch && !_shutterstockTouched && widget.batchInfo.shutterstockMixed;
 
   @override
   void didUpdateWidget(GenerationEditorPanel oldWidget) {
@@ -295,6 +349,12 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
     _editorialMode = null;
     _aiMode = null;
     _editorialDate = null;
+    _adobeTouched = false;
+    _adobeCleared = false;
+    _shutterstockTouched = false;
+    _shutterstockCleared = false;
+    _batchAdobeCategory = null;
+    _batchShutterstock = const [];
     _multiTitleController.clear();
     _multiDescriptionController.clear();
     _multiCityController.clear();
@@ -320,6 +380,10 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
       countryTouched: _countryTouched,
       dateTouched: _dateTouched,
       aiTag: _aiMode,
+      adobeTouched: _adobeTouched,
+      adobeCategory: _batchAdobeCategory,
+      shutterstockTouched: _shutterstockTouched,
+      shutterstockCategories: List.unmodifiable(_batchShutterstock),
     );
   }
 
@@ -371,6 +435,39 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
     if (!_dateTouched) {
       _editorialDate = info.dateCommon;
     }
+    if (!_adobeTouched) {
+      _batchAdobeCategory = info.adobeMixed ? null : info.adobeCommon;
+    }
+    if (!_shutterstockTouched) {
+      _batchShutterstock =
+          info.shutterstockMixed
+              ? const []
+              : List<String>.of(info.shutterstockCommon);
+    }
+  }
+
+  void _onAdobeChanged(int? value) {
+    if (!mounted) return;
+    if (_isSingle) {
+      widget.onAdobeCategoryChanged?.call(value);
+      return;
+    }
+    _adobeTouched = true;
+    _adobeCleared = value == null;
+    _batchAdobeCategory = value;
+    _emitDraft();
+  }
+
+  void _onShutterstockChanged(List<String> value) {
+    if (!mounted) return;
+    if (_isSingle) {
+      widget.onShutterstockCategoriesChanged?.call(value);
+      return;
+    }
+    _shutterstockTouched = true;
+    _shutterstockCleared = value.isEmpty;
+    _batchShutterstock = List<String>.of(value);
+    _emitDraft();
   }
 
   @override
@@ -466,6 +563,13 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
                   color: palette.text,
                 ),
               ),
+            ),
+            _stockCategoriesToggle(palette),
+            IconButton(
+              tooltip: 'Экспорт CSV для стока',
+              onPressed:
+                  (widget.isBusy || widget.isSaving) ? null : _exportStockCsv,
+              icon: const Icon(Icons.dataset_outlined, size: 18),
             ),
             IconButton(
               tooltip: 'Свернуть редактор',
@@ -572,7 +676,69 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
           ),
         if (!isSingle && _descriptionTouched && _descriptionCleared)
           _clearNote(palette, 'Описание будет очищено у выбранных файлов'),
+        // Свёрнуто по умолчанию: открытый блок выталкивает «Применить»
+        // за край панели высотой с экран теста.
+        if (_categoriesExpanded) ...[
+          const SizedBox(height: AppSpacing.md),
+          _fieldLabel(palette, 'Категория Adobe'),
+          const SizedBox(height: AppSpacing.xs),
+          _AdobeCategoryField(
+            value: _adobeValue,
+            mixed: _adobeMixed,
+            onChanged: _onAdobeChanged,
+          ),
+          if (!isSingle && _adobeTouched && _adobeCleared)
+            _clearNote(
+              palette,
+              'Категория Adobe будет очищена у выбранных файлов',
+            ),
+          const SizedBox(height: AppSpacing.md),
+          _fieldLabel(palette, 'Категории Shutterstock'),
+          const SizedBox(height: AppSpacing.xs),
+          _ShutterstockCategorySlots(
+            options: StockCategories.shutterstockVideo,
+            selected: _shutterstockValue,
+            mixed: _shutterstockMixed,
+            onChanged: _onShutterstockChanged,
+          ),
+          if (!isSingle && _shutterstockTouched && _shutterstockCleared)
+            _clearNote(
+              palette,
+              'Категории Shutterstock будут очищены у выбранных файлов',
+            ),
+        ],
       ],
+    );
+  }
+
+  /// Заголовок секции в строке счётчика: в свёрнутом виде не добавляет высоты.
+  Widget _stockCategoriesToggle(AppPalette palette) {
+    return AppTooltip(
+      message: 'Категории Adobe и Shutterstock',
+      child: Semantics(
+        expanded: _categoriesExpanded,
+        child: TextButton.icon(
+          key: const Key('stock-categories-toggle'),
+          style: TextButton.styleFrom(
+            foregroundColor: palette.text,
+            visualDensity: VisualDensity.compact,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.xs),
+            minimumSize: const Size(0, 32),
+            textStyle: const TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          onPressed:
+              () => setState(() => _categoriesExpanded = !_categoriesExpanded),
+          icon: Icon(
+            _categoriesExpanded ? Icons.expand_less : Icons.expand_more,
+            size: 16,
+          ),
+          label: const Text('Категории'),
+        ),
+      ),
     );
   }
 
@@ -1487,6 +1653,129 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
     );
   }
 
+  Future<void> _exportStockCsv() async {
+    if (_stockCsvExporting) return;
+    _stockCsvExporting = true;
+    try {
+      final profile = await _pickStockProfile();
+      if (profile == null || !mounted) return;
+      final document = CsvMetadataService.exportStockCsv(
+        profile,
+        _filesForStockExport(),
+      );
+      if (document.parts.isEmpty) {
+        if (!mounted) return;
+        await _showStockCsvReport(profile, const [], document.errors);
+        return;
+      }
+      final suggested =
+          profile == StockCsvProfile.adobe
+              ? 'adobe-stock.csv'
+              : 'shutterstock.csv';
+      final location = await getSaveLocation(suggestedName: suggested);
+      if (location == null || !mounted) return;
+      final paths = await CsvMetadataService.writeStockCsv(
+        document,
+        location.path,
+      );
+      if (!mounted) return;
+      await _showStockCsvReport(profile, paths, document.errors);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Не удалось сохранить CSV: $error')),
+      );
+    } finally {
+      _stockCsvExporting = false;
+    }
+  }
+
+  List<AppFile> _filesForStockExport() {
+    final catalog = ref.read(filesProvider).value ?? const <AppFile>[];
+    final byPath = {for (final file in catalog) file.path: file};
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return [
+      for (final path in widget.selectedPaths)
+        _withSingleDraft(
+          byPath[path] ??
+              AppFile(
+                id: path,
+                path: path,
+                filename: p.basename(path),
+                createdAt: now,
+              ),
+        ),
+    ];
+  }
+
+  /// Для одного файла в CSV попадают значения из полей редактора,
+  /// включая ещё не сохранённые.
+  AppFile _withSingleDraft(AppFile file) {
+    if (!_isSingle) return file;
+    return file.copyWith(
+      metadataTitle: widget.titleController.text.trim(),
+      metadataDescription: widget.descriptionController.text.trim(),
+      metadataKeywords: widget.keywordsController.text.trim(),
+      adobeCategory: widget.adobeCategory,
+      shutterstockCategories: List<String>.of(widget.shutterstockCategories),
+    );
+  }
+
+  Future<StockCsvProfile?> _pickStockProfile() {
+    return showDialog<StockCsvProfile>(
+      context: context,
+      builder: (context) {
+        final palette = AppPalette.of(context);
+        return AlertDialog(
+          title: const Text('Экспорт CSV для стока'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              OutlinedButton(
+                onPressed: () => Navigator.pop(context, StockCsvProfile.adobe),
+                child: const Text('Adobe Stock'),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              OutlinedButton(
+                onPressed:
+                    () => Navigator.pop(context, StockCsvProfile.shutterstock),
+                child: const Text('Shutterstock'),
+              ),
+              const SizedBox(height: AppSpacing.sm),
+              Text(
+                CsvMetadataService.shutterstockPortalHint,
+                style: TextStyle(fontSize: 12, color: palette.textMuted),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Отмена'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Future<void> _showStockCsvReport(
+    StockCsvProfile profile,
+    List<String> paths,
+    List<StockCsvRowError> errors,
+  ) {
+    return showDialog<void>(
+      context: context,
+      builder:
+          (context) => _StockCsvReportDialog(
+            profile: profile,
+            paths: paths,
+            errors: errors,
+          ),
+    );
+  }
+
   bool _isVideoSelected() {
     final path = widget.selectedFile?.path ?? widget.selectedLocalPath;
     return path != null && AppConstants.isVideo(path);
@@ -1542,6 +1831,20 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
             request.aiTag!
                 ? '$aiProvenanceLabel: включить'
                 : '$aiProvenanceLabel: выключить',
+          );
+        }
+        if (request.adobeTouched) {
+          final name =
+              request.adobeCategory == null
+                  ? null
+                  : StockCategories.adobe[request.adobeCategory];
+          parts.add(name == null ? 'Adobe: очистить' : 'Adobe: $name');
+        }
+        if (request.shutterstockTouched) {
+          parts.add(
+            request.shutterstockCategories.isEmpty
+                ? 'Shutterstock: очистить'
+                : 'Shutterstock: ${request.shutterstockCategories.join(', ')}',
           );
         }
         summary = parts.join(' · ');
@@ -1644,6 +1947,91 @@ class _GenerationEditorPanelState extends ConsumerState<GenerationEditorPanel> {
             color: palette.selection,
             isUploaded: isUploadedTo('shutterstock'),
           ),
+      ],
+    );
+  }
+}
+
+class _StockCsvReportDialog extends StatelessWidget {
+  const _StockCsvReportDialog({
+    required this.profile,
+    required this.paths,
+    required this.errors,
+  });
+
+  final StockCsvProfile profile;
+  final List<String> paths;
+  final List<StockCsvRowError> errors;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final shown = errors.take(30);
+    return AlertDialog(
+      title: Text('CSV для ${profile.label}'),
+      content: SizedBox(
+        width: 440,
+        child: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (profile == StockCsvProfile.shutterstock) ...[
+                Text(
+                  CsvMetadataService.shutterstockPortalHint,
+                  style: TextStyle(fontSize: 12, color: palette.textMuted),
+                ),
+                const SizedBox(height: AppSpacing.sm),
+              ],
+              Text(
+                paths.isEmpty
+                    ? 'Файл не создан: нет строк, которые проходят лимиты стока.'
+                    : 'Сохранено файлов: ${paths.length}.',
+                style: TextStyle(color: palette.text),
+              ),
+              for (final path in paths)
+                Padding(
+                  padding: const EdgeInsets.only(top: AppSpacing.xs),
+                  child: SelectableText(
+                    path,
+                    style: TextStyle(fontSize: 12, color: palette.textMuted),
+                  ),
+                ),
+              if (errors.isNotEmpty) ...[
+                const SizedBox(height: AppSpacing.sm),
+                Text(
+                  'Пропущенные строки: ${errors.length}',
+                  style: TextStyle(
+                    color: palette.text,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                for (final error in shown)
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.xs),
+                    child: Text(
+                      '${error.filename.isEmpty ? '(без имени)' : error.filename}: ${error.message}',
+                      style: TextStyle(fontSize: 12, color: palette.error),
+                    ),
+                  ),
+                if (errors.length > 30)
+                  Padding(
+                    padding: const EdgeInsets.only(top: AppSpacing.xs),
+                    child: Text(
+                      'И ещё ${errors.length - 30}.',
+                      style: TextStyle(fontSize: 12, color: palette.textMuted),
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Закрыть'),
+        ),
       ],
     );
   }
@@ -1928,4 +2316,248 @@ class _TriStateChoiceState extends State<_TriStateChoice> {
       ),
     );
   }
+}
+
+/// Выбор из меню. `null` снаружи — меню закрыли, [value] `null` — пустой пункт.
+class _Picked<T> {
+  final T? value;
+  const _Picked(this.value);
+}
+
+class _AdobeCategoryField extends StatelessWidget {
+  final int? value;
+  final bool mixed;
+  final ValueChanged<int?> onChanged;
+
+  const _AdobeCategoryField({
+    required this.value,
+    required this.mixed,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final showMixed = mixed && value == null;
+    final label =
+        showMixed
+            ? 'Разные значения'
+            : (value == null
+                ? 'Не выбрано'
+                : (StockCategories.adobe[value] ?? '$value'));
+    return _StockCategoryField(
+      key: const Key('adobe-category-field'),
+      label: label,
+      mixed: showMixed,
+      onTap: () {
+        unawaited(
+          _pickCategory<int>(
+            context,
+            options: StockCategories.adobe.keys.toList(),
+            labelOf: (id) => StockCategories.adobe[id] ?? '$id',
+            onChanged: onChanged,
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Два слота. [options] — только имена категорий, без отдельных подписей.
+class _ShutterstockCategorySlots extends StatelessWidget {
+  final List<String> options;
+  final List<String> selected;
+  final bool mixed;
+  final ValueChanged<List<String>> onChanged;
+
+  const _ShutterstockCategorySlots({
+    required this.options,
+    required this.selected,
+    required this.mixed,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final first = selected.isNotEmpty ? selected.first : null;
+    final second = selected.length > 1 ? selected[1] : null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _ShutterstockSlot(
+          fieldKey: const Key('shutterstock-category-slot-0'),
+          value: first,
+          mixed: mixed,
+          options: options,
+          onChanged: (value) {
+            if (value == null) {
+              onChanged([if (second != null) second]);
+            } else if (second != null && second != value) {
+              onChanged([value, second]);
+            } else {
+              onChanged([value]);
+            }
+          },
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        _ShutterstockSlot(
+          fieldKey: const Key('shutterstock-category-slot-1'),
+          value: second,
+          mixed: mixed && first == null,
+          options: [
+            for (final option in options)
+              if (option != first) option,
+          ],
+          onChanged: (value) {
+            if (first == null) {
+              onChanged([if (value != null) value]);
+            } else if (value == null || value == first) {
+              onChanged([first]);
+            } else {
+              onChanged([first, value]);
+            }
+          },
+        ),
+      ],
+    );
+  }
+}
+
+class _ShutterstockSlot extends StatelessWidget {
+  final Key fieldKey;
+  final String? value;
+  final bool mixed;
+  final List<String> options;
+  final ValueChanged<String?> onChanged;
+
+  const _ShutterstockSlot({
+    required this.fieldKey,
+    required this.value,
+    required this.mixed,
+    required this.options,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final showMixed = mixed && value == null;
+    return _StockCategoryField(
+      key: fieldKey,
+      label: showMixed ? 'Разные значения' : (value ?? 'Не выбрано'),
+      mixed: showMixed,
+      onTap: () {
+        unawaited(
+          _pickCategory<String>(
+            context,
+            options: options,
+            labelOf: (option) => option,
+            onChanged: onChanged,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _StockCategoryField extends StatelessWidget {
+  final String label;
+  final bool mixed;
+  final VoidCallback onTap;
+
+  const _StockCategoryField({
+    super.key,
+    required this.label,
+    required this.mixed,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return SingleClickArea(
+      onTap: onTap,
+      child: InputDecorator(
+        decoration: const InputDecoration(),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontStyle: mixed ? FontStyle.italic : FontStyle.normal,
+                  color: mixed ? palette.warning : palette.text,
+                ),
+              ),
+            ),
+            Icon(Icons.arrow_drop_down, size: 20, color: palette.textMuted),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+Future<void> _pickCategory<T>(
+  BuildContext context, {
+  required List<T> options,
+  required String Function(T value) labelOf,
+  required ValueChanged<T?> onChanged,
+}) async {
+  final choice = await showDialog<_Picked<T>>(
+    context: context,
+    builder: (dialogContext) {
+      final palette = AppPalette.of(dialogContext);
+      return AlertDialog(
+        contentPadding: const EdgeInsets.symmetric(vertical: AppSpacing.sm),
+        content: SizedBox(
+          width: 360,
+          height: 360,
+          child: ListView(
+            children: [
+              _categoryMenuRow(
+                palette,
+                label: 'Не выбрано',
+                onTap: () => Navigator.pop(dialogContext, _Picked<T>(null)),
+              ),
+              for (final option in options)
+                _categoryMenuRow(
+                  palette,
+                  label: labelOf(option),
+                  onTap: () => Navigator.pop(dialogContext, _Picked<T>(option)),
+                ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+  if (choice == null || !context.mounted) return;
+  onChanged(choice.value);
+}
+
+Widget _categoryMenuRow(
+  AppPalette palette, {
+  required String label,
+  required VoidCallback onTap,
+}) {
+  return SingleClickArea(
+    onTap: onTap,
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: AppSizes.controlHeight),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 13, color: palette.text),
+          ),
+        ),
+      ),
+    ),
+  );
 }

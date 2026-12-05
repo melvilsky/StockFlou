@@ -1,0 +1,15 @@
+[{
+  "SourceFile": "/tmp/videoload_tag_probe.mp4",
+  "FileSize": 6840,
+  "Duration": 1,
+  "ImageWidth": 64,
+  "ImageHeight": 64,
+  "SourceImageWidth": 64,
+  "SourceImageHeight": 64,
+  "VideoFrameRate": 25,
+  "CompressorName": "Lavc63.1.102 libx264",
+  "CompressorID": "avc1",
+  "AudioChannels": 1,
+  "AudioFormat": "mp4a",
+  "AudioSampleRate": 48000
+}]

@@ -1,0 +1,13 @@
+[{
+  "SourceFile": "/tmp/videoload_silent.mp4",
+  "FileSize": 2848,
+  "Duration": 1.5015,
+  "MediaDuration": 1.5015,
+  "ImageWidth": 320,
+  "ImageHeight": 180,
+  "SourceImageWidth": 320,
+  "SourceImageHeight": 180,
+  "VideoFrameRate": 29.97002997003,
+  "CompressorName": "Lavc63.1.102 libx264",
+  "CompressorID": "avc1"
+}]

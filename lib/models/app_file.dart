@@ -6,6 +6,62 @@ class AppTags {
   static const String editorial = 'editorial';
 }
 
+/// Категории стоков, которые уходят в CSV Adobe и Shutterstock.
+///
+/// Adobe в CSV — номер из [adobe]. Shutterstock для видео — до
+/// [maxShutterstock] имён из [shutterstockVideo], через запятую.
+/// Это видео-список портала, не фото: Arts и Healthcare/Medical
+/// туда не принимаются, в CSV это Art и Health care.
+class StockCategories {
+  static const int maxShutterstock = 2;
+
+  static const Map<int, String> adobe = {
+    1: 'Animals',
+    2: 'Buildings and Architecture',
+    3: 'Business',
+    4: 'Drinks',
+    5: 'The Environment',
+    6: 'States of Mind',
+    7: 'Food',
+    8: 'Graphic Resources',
+    9: 'Hobbies and Leisure',
+    10: 'Industry',
+    11: 'Landscape',
+    12: 'Lifestyle',
+    13: 'People',
+    14: 'Plants and Flowers',
+    15: 'Culture and Religion',
+    16: 'Science',
+    17: 'Social Issues',
+    18: 'Sports',
+    19: 'Technology',
+    20: 'Transport',
+    21: 'Travel',
+  };
+
+  static const List<String> shutterstockVideo = [
+    'Animals/Wildlife',
+    'Art',
+    'Backgrounds/Textures',
+    'Buildings/Landmarks',
+    'Business/Finance',
+    'Education',
+    'Food and drink',
+    'Health care',
+    'Holidays',
+    'Industrial',
+    'Nature',
+    'Objects',
+    'People',
+    'Religion',
+    'Science',
+    'Signs/Symbols',
+    'Sports/Recreation',
+    'Technology',
+    'Transportation',
+  ];
+}
+
 class AppFile {
   final String id;
   final String path;
@@ -23,6 +79,12 @@ class AppFile {
   /// Free-form labels, e.g. ['ai_generated', 'editorial'].
   final List<String> tags;
 
+  /// Номер категории Adobe Stock, 1–21. Пусто, пока пользователь не выбрал.
+  final int? adobeCategory;
+
+  /// До двух категорий Shutterstock для видео, в порядке выбора.
+  final List<String> shutterstockCategories;
+
   AppFile({
     required this.id,
     required this.path,
@@ -37,7 +99,11 @@ class AppFile {
     this.workflowStatus = WorkflowStatus.newFile,
     required this.createdAt,
     this.tags = const [],
-  });
+    this.adobeCategory,
+    this.shutterstockCategories = const [],
+  }) {
+    _validateStockCategories(adobeCategory, shutterstockCategories);
+  }
 
   // ─── Convenience helpers ───────────────────────────────────────────────────
   bool get isAiGenerated => tags.contains(AppTags.aiGenerated);
@@ -69,6 +135,8 @@ class AppFile {
     WorkflowStatus? workflowStatus,
     int? createdAt,
     List<String>? tags,
+    Object? adobeCategory = _sentinel,
+    List<String>? shutterstockCategories,
   }) {
     return AppFile(
       id: id ?? this.id,
@@ -96,6 +164,11 @@ class AppFile {
       workflowStatus: workflowStatus ?? this.workflowStatus,
       createdAt: createdAt ?? this.createdAt,
       tags: tags ?? this.tags,
+      adobeCategory: adobeCategory == _sentinel
+          ? this.adobeCategory
+          : adobeCategory as int?,
+      shutterstockCategories:
+          shutterstockCategories ?? this.shutterstockCategories,
     );
   }
 
@@ -114,6 +187,8 @@ class AppFile {
       'workflow_status': workflowStatus.storageValue,
       'created_at': createdAt,
       'tags': tags.join(','),
+      'adobe_category': adobeCategory,
+      'shutterstock_categories': shutterstockCategories.join(','),
     };
   }
 
@@ -142,8 +217,59 @@ class AppFile {
       ),
       createdAt: map['created_at'] as int,
       tags: parsedTags,
+      adobeCategory: map['adobe_category'] as int?,
+      shutterstockCategories: _parseShutterstockCategories(
+        map['shutterstock_categories'] as String?,
+      ),
     );
   }
+}
+
+void _validateStockCategories(
+  int? adobeCategory,
+  List<String> shutterstockCategories,
+) {
+  if (adobeCategory != null &&
+      !StockCategories.adobe.containsKey(adobeCategory)) {
+    throw ArgumentError.value(
+      adobeCategory,
+      'adobeCategory',
+      'Ожидается номер категории Adobe 1–21',
+    );
+  }
+  if (shutterstockCategories.length > StockCategories.maxShutterstock) {
+    throw ArgumentError.value(
+      shutterstockCategories.length,
+      'shutterstockCategories',
+      'Не больше ${StockCategories.maxShutterstock} категорий Shutterstock',
+    );
+  }
+  final seen = <String>{};
+  for (final category in shutterstockCategories) {
+    if (!StockCategories.shutterstockVideo.contains(category)) {
+      throw ArgumentError.value(
+        category,
+        'shutterstockCategories',
+        'Неизвестная категория Shutterstock для видео',
+      );
+    }
+    if (!seen.add(category)) {
+      throw ArgumentError.value(
+        category,
+        'shutterstockCategories',
+        'Категория Shutterstock повторяется',
+      );
+    }
+  }
+}
+
+List<String> _parseShutterstockCategories(String? raw) {
+  if (raw == null || raw.isEmpty) return const [];
+  return raw
+      .split(',')
+      .map((category) => category.trim())
+      .where((category) => category.isNotEmpty)
+      .toList();
 }
 
 /// Sentinel value for nullable copyWith fields.
